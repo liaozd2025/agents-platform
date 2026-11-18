@@ -18,6 +18,7 @@ from yuxi.modules.agents.runtime.sandbox import validate_sandbox_configuration
 from yuxi.modules.agents.services.configuration import initialize_agent_presets
 from yuxi.modules.extensions.mcp.service import ensure_builtin_mcp_servers_in_db
 from yuxi.modules.extensions.skills.builtin.sync import init_builtin_skills
+from yuxi.modules.facts.schema import ensure_fact_tables
 from yuxi.modules.models.providers.service import ensure_builtin_model_providers_in_db
 from yuxi.modules.system.services.options import invalidate_option_cache
 
@@ -31,6 +32,9 @@ async def main() -> None:
         async with schema_migration_lock(pg_manager):
             logger.info("app-init: schema")
             await initialize_schema(pg_manager)
+            logger.info("app-init: fact layer")
+            async with pg_manager.get_async_session_context() as session:
+                await ensure_fact_tables(session)
             logger.info("app-init: options and model providers")
             async with pg_manager.get_async_session_context() as session:
                 await ensure_builtin_roles(session)

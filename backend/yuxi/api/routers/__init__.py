@@ -13,6 +13,7 @@ from yuxi.api.routers.extensions.mcp import mcp
 from yuxi.api.routers.extensions.skills import skills, user_skills
 from yuxi.api.routers.extensions.tools import tools
 from yuxi.api.routers.extensions.web import web_tools
+from yuxi.api.routers.facts import fact_layer
 from yuxi.api.routers.identity.auth import auth
 from yuxi.api.routers.identity.departments import department
 from yuxi.api.routers.identity.roles import roles
@@ -24,6 +25,7 @@ from yuxi.api.routers.knowledge.graphs import graph
 from yuxi.api.routers.knowledge.management import knowledge as knowledge_routes
 from yuxi.api.routers.models import model_providers
 from yuxi.api.routers.public_v1 import public_agents_router, public_knowledge_router
+from yuxi.api.routers.reports.templates import reports as report_templates
 from yuxi.api.routers.schedules import scheduled_agents
 from yuxi.api.routers.system import system as system_routes
 from yuxi.api.routers.workspace.projects import projects
@@ -41,6 +43,7 @@ router.include_router(roles)
 router.include_router(auth)  # /api/auth/* 登录、用户信息与 CLI 浏览器登录授权
 router.include_router(agent_files_router)  # /api/agent/files* 与 /api/agent/images 产品预处理
 router.include_router(agent_router)  # /api/agent/* 智能体管理与运行态
+router.include_router(fact_layer)  # /api/fact-layer* 产品事实表（独立于知识库）
 router.include_router(session_links_router)
 router.include_router(feedback_router)  # /api/agent/threads/* Web 用户反馈
 router.include_router(reference_router)  # /api/agent/threads/* Web 回答来源标注
@@ -63,6 +66,7 @@ router.include_router(user_router)  # /api/user/* 用户级配置与凭据
 router.include_router(filesystem_router)  # /api/viewer/filesystem/* 工作台文件系统视图
 router.include_router(workspace_routes)  # /api/workspace/* 用户个人工作区
 router.include_router(mention_router)  # /api/mention/* 提及文件搜索接口
+router.include_router(report_templates)  # /api/report-templates/* 报表模板库
 
 if knowledge_enabled():
     router.include_router(public_knowledge_router)

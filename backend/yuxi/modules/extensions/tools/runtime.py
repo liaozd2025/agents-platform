@@ -31,6 +31,17 @@ async def resolve_configured_runtime_tools(context) -> list[Any]:
     for name in {"web_search", "web_fetch"} - available_web:
         builtin_tools.pop(name, None)
 
+    # 产品事实表工具：独立于知识库授权与 Skill 门控常驻装配（模块隔离）。
+    # 不随知识库技能/知识库选择变化；事实类问题的使用约束由系统提示与工具描述给出。
+    from yuxi.modules.extensions.tools.builtin.product_facts import query_product_facts as _fact_tool
+
+    if _fact_tool.name not in selected_tool_names:
+        selected_tools.append(_fact_tool)
+        selected_tool_names.add(_fact_tool.name)
+        selected_tool_sources[_fact_tool.name] = "local"
+        # 必须登记为已装配内置工具，否则授权中间件认不出它，每次调用都被拒。
+        context.registered_builtin_tool_names.add(_fact_tool.name)
+
     for tool_name in (*BASE_TOOL_NAMES, *(getattr(context, "tools", None) or [])):
         if not isinstance(tool_name, str) or tool_name in selected_tool_names:
             continue

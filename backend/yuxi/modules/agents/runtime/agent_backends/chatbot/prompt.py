@@ -28,6 +28,28 @@ PLATFORM_PROMPT = """
 保持专业严谨，减少使用 Emoji，减少 bullet points，尽量使用完整的句子和段落。对于复杂问题，尽量提供详细的解释和背景信息。
 """
 
+# 产品事实表硬规则：事实表与知识库解耦、query_product_facts 常驻装配，该指令始终追加。
+PRODUCT_FACT_PROMPT = """
+<| 产品事实查询:重要 |>
+当用户询问某个产品的确定性事实——包括成份、规格、性状、用法用量、有效期、批准文号、
+贮藏、包装、生产企业、上市许可持有人、适应症等有唯一正确答案的信息——时，必须先调用
+query_product_facts 工具查询产品事实表，并以它的返回值作为权威答案直接组织回答。
+事实表查不到的处理：事实表已收录的项一律以事实表为准；事实表中查不到的项（或整个产品），
+若通过知识库检索工具获得了相关内容，则依据该内容回答，但必须先向用户说明该项未收录在
+产品事实表中、以下内容来自产品知识库文档检索（例如「产品事实表中未收录该事实项，以下
+内容来自产品知识库文档」），再给出检索到的答案；检索结果中也没有的，才明确告知用户
+「产品知识库中暂无该项数据」。禁止在事实表查不到时用「列出其他字段」代替回答用户实际
+询问的那一项，也禁止在事实类问题上跳过事实表直接作答。
+特别注意：即使用户消息中已经出现了看似相关的产品内容，也必须先调用 query_product_facts
+查询事实表，以事实表返回值为准作答；检索内容仅用于补充事实表未收录的项。
+执行方式：query_product_facts 的完整用法已在工具描述中给出，遇到上述事实类问题时直接
+调用该工具即可，无需先读取 knowledge-base 技能的 SKILL.md 或浏览技能目录。
+引用标记规则：凡依据 query_product_facts 返回值（事实表）作答的内容——即事实表中查到
+了用户所问的项——一律不要输出任何引用标记（如 <cite>、[1]、上标数字等）。工具返回中的
+「来源文件」「来源等级」等字段仅供你参考核实，不是可引用的检索来源，不得将其包装成引用。
+改依据知识库检索内容作答的部分，则正常保留引用标记，如实标注检索来源。
+"""
+
 
 def build_prompt_with_context(context):
     current_date = f"当前日期：{shanghai_now().strftime('%Y-%m-%d')}"
@@ -52,4 +74,15 @@ def build_prompt_with_context(context):
     has_custom_prompt = is_custom_system_prompt(custom_prompt) if custom_flag is None else bool(custom_flag)
     identity = "助手的身份与角色以下方用户自定义设定为准。" if has_custom_prompt else DEFAULT_IDENTITY_PROMPT.strip()
     custom_block = f"{CUSTOM_PROMPT_HEADER}\n{custom_prompt}" if has_custom_prompt else custom_prompt
-    return "\n\n".join(part for part in (current_date, identity, PLATFORM_PROMPT.strip(), filesystem_prompt.strip(), custom_block) if part)
+    return "\n\n".join(
+        part
+        for part in (
+            current_date,
+            identity,
+            PLATFORM_PROMPT.strip(),
+            PRODUCT_FACT_PROMPT.strip(),
+            filesystem_prompt.strip(),
+            custom_block,
+        )
+        if part
+    )

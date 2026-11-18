@@ -5,14 +5,25 @@ from yuxi.modules.extensions.tools.builtin.ask_user_question import ask_user_que
 from yuxi.modules.extensions.tools.builtin.mark_for_improvement import mark_for_improvement
 from yuxi.modules.extensions.tools.builtin.ocr_parse_file import ocr_parse_file
 from yuxi.modules.extensions.tools.builtin.present_artifacts import present_artifacts
+from yuxi.modules.extensions.tools.builtin.product_facts import query_product_facts
+from yuxi.modules.extensions.tools.builtin.report_templates import (
+    fill_report_template,
+    get_report_template,
+    list_report_templates,
+)
 
 # 所有 Agent 的基础工具；注册、授权和 Skill 门控共享此集合。
-BASE_TOOL_NAMES = ("ask_user_question", "mark_for_improvement")
+# query_product_facts 常驻可用，不依赖知识库或 Skill 门控。
+BASE_TOOL_NAMES = ("ask_user_question", "mark_for_improvement", "query_product_facts")
 
 __all__ = [
     "BASE_TOOL_NAMES",
     "ask_user_question",
+    "fill_report_template",
+    "get_report_template",
+    "list_report_templates",
     "mark_for_improvement",
     "ocr_parse_file",
     "present_artifacts",
+    "query_product_facts",
 ]

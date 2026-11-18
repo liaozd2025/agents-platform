@@ -16,6 +16,7 @@ from yuxi.modules.agents.services.runner import MAX_RUN_TRIES, RUN_TIMEOUT_SECON
 from yuxi.modules.background_jobs.dispatch import BACKGROUND_JOB_DEFAULT_TIMEOUT_SECONDS
 from yuxi.modules.extensions.mcp.oauth_service import cleanup_expired_mcp_oauth_attempts
 from yuxi.workers.background_jobs import process_background_job
+from yuxi.workers.reports import REPORT_TEMPLATE_PARSE_TIMEOUT_SECONDS, process_report_template_parse
 
 
 def worker_max_jobs() -> int:
@@ -30,6 +31,7 @@ class WorkerSettings:
     functions = [
         func(process_agent_run, timeout=RUN_TIMEOUT_SECONDS + 30, keep_result=0),
         func(process_background_job, timeout=BACKGROUND_JOB_DEFAULT_TIMEOUT_SECONDS + 30),
+        func(process_report_template_parse, timeout=REPORT_TEMPLATE_PARSE_TIMEOUT_SECONDS),
     ]
     cron_jobs = [
         cron(cleanup_expired_mcp_oauth_attempts, second=0, run_at_startup=True),

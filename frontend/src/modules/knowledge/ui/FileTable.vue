@@ -156,6 +156,15 @@
       <template #toolbar-actions>
         <div class="panel-actions">
           <button
+            v-if="showFactLayerEntry"
+            type="button"
+            class="lucide-icon-btn extension-panel-action extension-panel-action-secondary file-table-factlayer-button"
+            @click="factLayerOpen = true"
+          >
+            <Table :size="14" />
+            <span>产品事实表</span>
+          </button>
+          <button
             type="button"
             class="lucide-icon-btn extension-panel-action extension-panel-action-secondary file-table-search-button"
             @click="emit('search')"
@@ -582,6 +591,8 @@
         </div>
       </template>
     </FileBrowserTable>
+
+    <FactLayerModal :open="factLayerOpen" :kb-id="store.kbId" @close="factLayerOpen = false" />
   </div>
 </template>
 
@@ -593,6 +604,7 @@ import { useUserStore } from '@/modules/identity'
 import OCRSelector from '@/modules/settings/ui/OCRSelector.vue'
 import { message, Modal } from 'ant-design-vue'
 import { documentApi, graphBuildApi } from '@/apis/knowledge_api.js'
+import FactLayerModal from './FactLayerModal.vue'
 import { fileFailureReason } from '../model/fileSummary'
 import {
   FILE_ACTIONS,
@@ -629,6 +641,7 @@ import {
   Eraser,
   Pencil,
   Search,
+  Table,
   CircleCheck as CheckCircleFilled,
   Hourglass as HourglassFilled,
   CircleX as CloseCircleFilled,
@@ -704,6 +717,14 @@ const fileBreadcrumbItems = computed(() =>
   }))
 )
 const isFilteredView = computed(() => Boolean(store.fileBrowser.recursive))
+
+// 「产品事实表」入口（不入库，仅前端展示）：产品知识库的根目录视图在工具栏显示按钮
+const showFactLayerEntry = computed(() => {
+  const kbName = String(store.knowledgeBase?.name || '').trim()
+  return kbName === '产品知识库' && !isFilteredView.value && folderBreadcrumbs.value.length <= 1
+})
+const factLayerOpen = ref(false)
+
 const refreshing = computed(() => store.state.knowledgeBaseLoading || store.fileBrowser.loading)
 const lock = computed(() => store.state.lock)
 const batchDeleting = computed(() => store.state.batchDeleting)

@@ -26,6 +26,9 @@
       <div v-if="userStore.hasPermission('mcp:manage') && activeTab === 'mcp'" class="tab-panel">
         <McpCardList ref="mcpRef" />
       </div>
+      <div v-if="activeTab === 'reports'" class="tab-panel">
+        <ReportTemplateList ref="reportsRef" />
+      </div>
     </div>
 
     <router-view v-else :key="route.path" />
@@ -39,6 +42,7 @@ import { useRoute, useRouter } from 'vue-router'
 import ToolsCardList from '@/modules/extensions/ui/ToolsCardList.vue'
 import McpCardList from '@/modules/extensions/ui/McpCardList.vue'
 import SkillCardList from '@/modules/extensions/ui/SkillCardList.vue'
+import ReportTemplateList from '@/modules/reports/ui/ReportTemplateList.vue'
 import PageHeader from '@/shared/ui/PageHeader.vue'
 import KnowledgeBaseView from '@/modules/knowledge/ui/KnowledgeCatalog.vue'
 import { useUserStore } from '@/modules/identity/model/user'
@@ -51,6 +55,7 @@ const knowledgeRef = ref(null)
 const skillsRef = ref(null)
 const mcpRef = ref(null)
 const toolsRef = ref(null)
+const reportsRef = ref(null)
 const canAccessKnowledge = computed(() =>
   ['knowledge_base:read', 'knowledge_base:manage'].some((permission) =>
     userStore.hasPermission(permission)
@@ -68,6 +73,8 @@ const extensionTabs = computed(() => {
   if (canAccessSkills.value) tabs.push({ key: 'skills', label: '技能' })
   if (userStore.hasPermission('tool:manage')) tabs.push({ key: 'tools', label: '工具' })
   if (userStore.hasPermission('mcp:manage')) tabs.push({ key: 'mcp', label: 'MCP' })
+  // 报表模板库当前只要求登录：暂无独立权限码，等权限体系补齐后再收紧。
+  tabs.push({ key: 'reports', label: '报表模板' })
   return tabs
 })
 const allowedTabKeys = computed(() => extensionTabs.value.map((tab) => tab.key))
@@ -103,7 +110,8 @@ const activeChildLoading = computed(() => {
     knowledge: knowledgeRef,
     tools: toolsRef,
     skills: skillsRef,
-    mcp: mcpRef
+    mcp: mcpRef,
+    reports: reportsRef
   }
   const child = refMap[activeTab.value]
   return child?.value?.loading || false

@@ -1,0 +1,776 @@
+{
+  "version": 3,
+  "note": "标准字段字典。synonyms 用于把任意业务系统的字段名归一到 field_key；新增业务只需加同义词，不改模板映射表。",
+  "fields": {
+    "drug_name": {
+      "name": "药品通用名",
+      "synonyms": [
+        "药品通用名",
+        "通用名",
+        "药品名称",
+        "品名",
+        "药名",
+        "drugName",
+        "drug_name",
+        "generic_name"
+      ],
+      "type": "text",
+      "max_len": 60,
+      "required": true
+    },
+    "dosage_form": {
+      "name": "剂型",
+      "synonyms": [
+        "剂型",
+        "剂 型",
+        "dosageForm",
+        "dosage_form",
+        "form"
+      ],
+      "type": "text",
+      "max_len": 30,
+      "required": true
+    },
+    "spec": {
+      "name": "规格",
+      "synonyms": [
+        "规格",
+        "药品规格",
+        "spec",
+        "specification"
+      ],
+      "type": "text",
+      "max_len": 60,
+      "required": true
+    },
+    "ref_price": {
+      "name": "参考价格",
+      "synonyms": [
+        "参考价格",
+        "参考价",
+        "价格",
+        "单价",
+        "零售价",
+        "零售价格",
+        "药品价格",
+        "refPrice",
+        "ref_price",
+        "price"
+      ],
+      "type": "amount",
+      "max_len": 40
+    },
+    "validity": {
+      "name": "有效期",
+      "synonyms": [
+        "有效期",
+        "效期",
+        "validity",
+        "expiry"
+      ],
+      "type": "text",
+      "max_len": 40
+    },
+    "storage": {
+      "name": "贮存条件",
+      "synonyms": [
+        "贮存条件",
+        "储存条件",
+        "贮藏条件",
+        "storage"
+      ],
+      "type": "text",
+      "max_len": 60
+    },
+    "insurance_type": {
+      "name": "医保类别",
+      "synonyms": [
+        "医保类别",
+        "医保类型",
+        "医保分类",
+        "医保目录",
+        "国家医保药品类别",
+        "insuranceType",
+        "insurance_type"
+      ],
+      "type": "enum",
+      "options": [
+        "甲",
+        "乙",
+        "乙、有限制",
+        "丙"
+      ],
+      "exclusive": true
+    },
+    "national_insurance_class": {
+      "name": "国家医保目录药品分类",
+      "synonyms": [
+        "国家医保目录药品分类",
+        "医保目录分类",
+        "nationalInsuranceClass"
+      ],
+      "type": "text",
+      "max_len": 60
+    },
+    "essential_drug": {
+      "name": "基药目录",
+      "synonyms": [
+        "基药目录",
+        "基本药物目录",
+        "国家基本药物目录",
+        "国家基本药物",
+        "国家基药类别",
+        "基本药物",
+        "是否基药",
+        "是否国基",
+        "是否国家基本药物",
+        "是否基本药物",
+        "essentialDrug",
+        "essential_drug"
+      ],
+      "type": "bool",
+      "options": [
+        "是",
+        "否"
+      ],
+      "exclusive": true
+    },
+    "centralized_purchase": {
+      "name": "集采品种",
+      "synonyms": [
+        "集采品种",
+        "是否集采",
+        "集中采购品种",
+        "集采药品类别",
+        "centralizedPurchase"
+      ],
+      "type": "bool",
+      "options": [
+        "是",
+        "否"
+      ],
+      "exclusive": true
+    },
+    "negotiated_drug": {
+      "name": "国谈品种",
+      "synonyms": [
+        "国谈品种",
+        "是否国谈",
+        "国家谈判品种",
+        "国谈药品类别",
+        "negotiatedDrug"
+      ],
+      "type": "bool",
+      "options": [
+        "是",
+        "否"
+      ],
+      "exclusive": true
+    },
+    "usual_dose": {
+      "name": "常用剂量",
+      "synonyms": [
+        "常用剂量",
+        "用法用量",
+        "用法与用量",
+        "用法",
+        "常用用法",
+        "usualDose",
+        "usual_dose",
+        "dosage"
+      ],
+      "type": "text",
+      "max_len": 60
+    },
+    "daily_cost": {
+      "name": "参考日均费用",
+      "synonyms": [
+        "参考日均费用",
+        "日均费用",
+        "日费用",
+        "日均治疗费用",
+        "dailyCost",
+        "daily_cost"
+      ],
+      "type": "amount",
+      "max_len": 30
+    },
+    "same_generic_existing": {
+      "name": "医院同通用名药品",
+      "synonyms": [
+        "医院同通用名药品",
+        "医院同通用名",
+        "同通用名药品",
+        "sameGenericExisting"
+      ],
+      "type": "bool",
+      "options": [
+        "是",
+        "否"
+      ],
+      "exclusive": true
+    },
+    "same_class_existing": {
+      "name": "医院现有同类品种通用名",
+      "synonyms": [
+        "医院现有同类品种通用名",
+        "现有同类品种",
+        "同类品种",
+        "sameClassExisting"
+      ],
+      "type": "text",
+      "max_len": 120
+    },
+    "eliminate_flag": {
+      "name": "是否同时淘汰医院目录内品种",
+      "synonyms": [
+        "是否同时淘汰医院目录内品种",
+        "是否淘汰",
+        "淘汰品种",
+        "eliminateFlag"
+      ],
+      "type": "bool",
+      "options": [
+        "是",
+        "否"
+      ],
+      "exclusive": true
+    },
+    "eliminated_info": {
+      "name": "淘汰药品信息",
+      "synonyms": [
+        "淘汰药品信息",
+        "淘汰药品",
+        "eliminatedInfo"
+      ],
+      "type": "text",
+      "max_len": 200
+    },
+    "indication": {
+      "name": "功能主治",
+      "synonyms": [
+        "功能主治",
+        "适应症",
+        "适应证",
+        "药品适应症",
+        "药品适应证",
+        "主治",
+        "indication"
+      ],
+      "type": "text",
+      "max_len": 500
+    },
+    "import_reason": {
+      "name": "药品引进原因",
+      "synonyms": [
+        "药品引进原因",
+        "引进原因",
+        "引进理由",
+        "申请理由",
+        "药品引进申请理由",
+        "importReason"
+      ],
+      "type": "text",
+      "max_len": 800
+    },
+    "dept": {
+      "name": "申请科室",
+      "synonyms": [
+        "申请科室",
+        "科室",
+        "申报科室",
+        "dept",
+        "department"
+      ],
+      "type": "text",
+      "max_len": 40,
+      "required": true
+    },
+    "contact": {
+      "name": "联系人",
+      "synonyms": [
+        "联系人",
+        "填报人",
+        "跟踪联系人",
+        "contact"
+      ],
+      "type": "text",
+      "max_len": 30
+    },
+    "phone": {
+      "name": "联系电话",
+      "synonyms": [
+        "联系电话",
+        "电话",
+        "手机",
+        "手机号",
+        "联系方式",
+        "phone",
+        "tel",
+        "mobile"
+      ],
+      "type": "phone",
+      "max_len": 20
+    },
+    "fill_date": {
+      "name": "填表日期",
+      "synonyms": [
+        "填表日期",
+        "填报日期",
+        "申请日期",
+        "申请时间",
+        "填表时间",
+        "日期",
+        "fillDate",
+        "fill_date"
+      ],
+      "type": "date",
+      "max_len": 20
+    },
+    "priority_rank": {
+      "name": "重要程度排序",
+      "synonyms": [
+        "重要程度排序",
+        "重要程度",
+        "排序",
+        "priorityRank"
+      ],
+      "type": "text",
+      "max_len": 20
+    },
+    "receive_date": {
+      "name": "接收时间",
+      "synonyms": [
+        "接收时间",
+        "收件时间",
+        "receiveDate"
+      ],
+      "type": "date",
+      "max_len": 20
+    },
+    "receive_no": {
+      "name": "接收编号",
+      "synonyms": [
+        "接收编号",
+        "收件编号",
+        "受理编号",
+        "receiveNo"
+      ],
+      "type": "text",
+      "max_len": 30
+    },
+    "manufacturer": {
+      "name": "生产厂商",
+      "synonyms": [
+        "生产厂商",
+        "生产厂家",
+        "药品生产厂家",
+        "生产企业",
+        "药品生产企业",
+        "厂家",
+        "厂商",
+        "manufacturer"
+      ],
+      "type": "text",
+      "max_len": 60
+    },
+    "approval_no": {
+      "name": "批准文号",
+      "synonyms": [
+        "批准文号",
+        "注册批件号",
+        "approvalNo",
+        "approval_no"
+      ],
+      "type": "text",
+      "max_len": 40
+    },
+    "bid_price": {
+      "name": "中标价",
+      "synonyms": [
+        "中标价",
+        "中标价格",
+        "bidPrice"
+      ],
+      "type": "amount",
+      "max_len": 30
+    },
+    "other_pricing": {
+      "name": "其他定价方式",
+      "synonyms": [
+        "其他定价方式",
+        "定价方式",
+        "otherPricing"
+      ],
+      "type": "text",
+      "max_len": 40
+    },
+    "title_position": {
+      "name": "职称/职务",
+      "synonyms": [
+        "职称/职务",
+        "职称",
+        "职务",
+        "职称职务",
+        "titlePosition"
+      ],
+      "type": "text",
+      "max_len": 30
+    },
+    "applicant": {
+      "name": "申请人",
+      "synonyms": [
+        "申请人",
+        "申报人",
+        "applicant"
+      ],
+      "type": "text",
+      "max_len": 30
+    },
+    "drug_name_cn": {
+      "name": "中文名称",
+      "synonyms": [
+        "中文名",
+        "中文名称",
+        "药品中文名"
+      ],
+      "type": "text",
+      "max_len": 60
+    },
+    "drug_name_en": {
+      "name": "英文名称",
+      "synonyms": [
+        "英文名",
+        "英文名称",
+        "药品英文名"
+      ],
+      "type": "text",
+      "max_len": 60
+    },
+    "trade_name": {
+      "name": "商品名",
+      "synonyms": [
+        "商品名",
+        "药品商品名"
+      ],
+      "type": "text",
+      "max_len": 60
+    },
+    "consistency_evaluation": {
+      "name": "是否通过一致性评价",
+      "synonyms": [
+        "一致性评价",
+        "是否一致性评价",
+        "是否过一致性评价",
+        "是否通过一致性评价"
+      ],
+      "type": "bool",
+      "options": [
+        "是",
+        "否"
+      ],
+      "exclusive": true
+    },
+    "quality_type": {
+      "name": "质量类型",
+      "synonyms": [
+        "质量类型",
+        "药品质量类型"
+      ],
+      "type": "text",
+      "max_len": 60
+    },
+    "feature_advantage": {
+      "name": "产品特点及优势",
+      "synonyms": [
+        "产品特点及优势",
+        "产品特点",
+        "药品特点及优势"
+      ],
+      "type": "text",
+      "max_len": 800
+    },
+    "drug_usage": {
+      "name": "药品用途",
+      "synonyms": [
+        "药品用途",
+        "用途"
+      ],
+      "type": "text",
+      "max_len": 200
+    },
+    "drug_brief": {
+      "name": "新药简介",
+      "synonyms": [
+        "新药简介",
+        "药品简介"
+      ],
+      "type": "text",
+      "max_len": 800
+    },
+    "drug_standard": {
+      "name": "药品执行标准",
+      "synonyms": [
+        "药品执行标准",
+        "执行标准"
+      ],
+      "type": "text",
+      "max_len": 120
+    },
+    "purchase_qty": {
+      "name": "购买数量",
+      "synonyms": [
+        "购买数量",
+        "申请数量",
+        "申购数量"
+      ],
+      "type": "text",
+      "max_len": 20
+    },
+    "first_purchase_qty": {
+      "name": "首次申购量",
+      "synonyms": [
+        "首次申购量",
+        "首次购买数量"
+      ],
+      "type": "text",
+      "max_len": 20
+    },
+    "planned_cases": {
+      "name": "计划使用病例数",
+      "synonyms": [
+        "计划使用病例数",
+        "计划病例数"
+      ],
+      "type": "text",
+      "max_len": 20
+    },
+    "planned_period": {
+      "name": "计划使用时间",
+      "synonyms": [
+        "计划使用时间",
+        "预计使用时间"
+      ],
+      "type": "text",
+      "max_len": 30
+    },
+    "pharmacology": {
+      "name": "药理特性与临床作用",
+      "synonyms": [
+        "药理特性与临床作用",
+        "药理作用",
+        "药理特性"
+      ],
+      "type": "text",
+      "max_len": 500
+    },
+    "innovation": {
+      "name": "创新性",
+      "synonyms": [
+        "创新性"
+      ],
+      "type": "text",
+      "max_len": 300
+    },
+    "safety": {
+      "name": "安全性",
+      "synonyms": [
+        "安全性"
+      ],
+      "type": "text",
+      "max_len": 300
+    },
+    "efficacy": {
+      "name": "有效性",
+      "synonyms": [
+        "有效性"
+      ],
+      "type": "text",
+      "max_len": 300
+    },
+    "economy": {
+      "name": "经济性",
+      "synonyms": [
+        "经济性"
+      ],
+      "type": "text",
+      "max_len": 300
+    },
+    "other_eval": {
+      "name": "其他评价",
+      "synonyms": [
+        "其他",
+        "其他评价",
+        "其他属性"
+      ],
+      "type": "text",
+      "max_len": 300
+    },
+    "bid_category": {
+      "name": "中标类别",
+      "synonyms": [
+        "中标类别"
+      ],
+      "type": "text",
+      "max_len": 40
+    },
+    "bid_winning": {
+      "name": "是否中标品种",
+      "synonyms": [
+        "是否中标品种",
+        "是否中标"
+      ],
+      "type": "bool",
+      "options": [
+        "是",
+        "否"
+      ],
+      "exclusive": true
+    },
+    "distributor": {
+      "name": "配送公司",
+      "synonyms": [
+        "配送公司",
+        "配送单位"
+      ],
+      "type": "text",
+      "max_len": 60
+    },
+    "dealer": {
+      "name": "经销商",
+      "synonyms": [
+        "经销商"
+      ],
+      "type": "text",
+      "max_len": 60
+    },
+    "agent": {
+      "name": "代理商",
+      "synonyms": [
+        "代理商"
+      ],
+      "type": "text",
+      "max_len": 60
+    },
+    "supply_price": {
+      "name": "供货价",
+      "synonyms": [
+        "供货价",
+        "供货价格"
+      ],
+      "type": "amount",
+      "max_len": 30
+    },
+    "economy_type": {
+      "name": "经济性质",
+      "synonyms": [
+        "经济性质"
+      ],
+      "type": "text",
+      "max_len": 20
+    },
+    "patent_drug": {
+      "name": "是否专利药品",
+      "synonyms": [
+        "是否专利药品",
+        "是否专利"
+      ],
+      "type": "bool",
+      "options": [
+        "是",
+        "否"
+      ],
+      "exclusive": true
+    },
+    "insurance_flag": {
+      "name": "是否医保",
+      "synonyms": [
+        "是否医保",
+        "是否医保药物",
+        "是否医保目录"
+      ],
+      "type": "bool",
+      "options": [
+        "是",
+        "否"
+      ],
+      "exclusive": true
+    },
+    "listing_status": {
+      "name": "挂网入围情况",
+      "synonyms": [
+        "挂网入围情况",
+        "挂网情况"
+      ],
+      "type": "text",
+      "max_len": 20
+    },
+    "listing_id": {
+      "name": "挂网ID号",
+      "synonyms": [
+        "挂网ID号",
+        "挂网ID"
+      ],
+      "type": "text",
+      "max_len": 40
+    },
+    "used_hospitals": {
+      "name": "已使用该药的三甲医院",
+      "synonyms": [
+        "已使用该药的三甲医院",
+        "已使用该药医院"
+      ],
+      "type": "text",
+      "max_len": 200
+    },
+    "substitute_considered": {
+      "name": "是否考虑同类产品代替",
+      "synonyms": [
+        "是否考虑同类产品代替",
+        "是否考虑同类产品替代"
+      ],
+      "type": "bool",
+      "options": [
+        "是",
+        "否"
+      ],
+      "exclusive": true
+    },
+    "ingredient": {
+      "name": "主要成份",
+      "synonyms": [
+        "主要成份",
+        "主要成分"
+      ],
+      "type": "text",
+      "max_len": 300
+    },
+    "comparison_analysis": {
+      "name": "对比分析",
+      "synonyms": [
+        "对比分析",
+        "同类药品对比分析"
+      ],
+      "type": "text",
+      "max_len": 800
+    },
+    "application_prospect": {
+      "name": "应用前景分析",
+      "synonyms": [
+        "应用前景分析",
+        "前景分析"
+      ],
+      "type": "text",
+      "max_len": 800
+    },
+    "record_no": {
+      "name": "记录编号",
+      "synonyms": [
+        "编号",
+        "记录编号"
+      ],
+      "type": "text",
+      "max_len": 30
+    }
+  }
+}
