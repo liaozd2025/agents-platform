@@ -3,6 +3,7 @@
 import asyncio
 import os
 import uuid
+from contextlib import asynccontextmanager
 
 import pytest
 import pytest_asyncio
@@ -15,7 +16,7 @@ from yuxi.modules.agents.models.messages import Message
 from yuxi.modules.agents.models.runs import AgentRun
 from yuxi.modules.agents.models.sessions import Session
 from yuxi.modules.agents.models.turns import AgentTurn
-from yuxi.modules.identity.models import User
+from yuxi.modules.identity.models import Role, RolePermission, User, UserRoleAssignment
 from yuxi.modules.workspace.models import Project
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.integration]
@@ -204,17 +205,46 @@ async def test_http_feedback_rejects_nonfinal_and_invalid_inputs(test_client, st
     assert (await test_client.get(f"/api/agent/threads/{target['thread_id']}/feedback", params=params, headers=headers)).status_code == 422
 
 
-async def test_platform_list_rejects_regular_admin_and_full_api_key(test_client, admin_headers, standard_user, feedback_target):
-    """用户和普通 admin 均不可集中读，superadmin 的 full Key 也不例外。"""
+@asynccontextmanager
+async def dashboard_reader(sessions, user_id):
+    """临时为指定用户授予独立的看板角色，并在退出时撤销。"""
+    async with sessions() as db:
+        role = Role(
+            code=f"reader_{uuid.uuid4().hex[:12]}",
+            name="看板复核",
+            default_scope_type="all",
+            permissions=[RolePermission(permission_key="dashboard:view")],
+        )
+        db.add(role)
+        await db.flush()
+        role_id = role.id
+        db.add(UserRoleAssignment(user_id=user_id, role_id=role_id, scope_mode="inherit"))
+        await db.commit()
+    try:
+        yield
+    finally:
+        async with sessions() as db:
+            await db.execute(delete(UserRoleAssignment).where(UserRoleAssignment.role_id == role_id))
+            await db.execute(delete(Role).where(Role.id == role_id))
+            await db.commit()
+
+
+async def test_platform_list_requires_dashboard_permission_and_product_jwt(
+    test_client, admin_headers, standard_user, feedback_target, feedback_agent
+):
+    """自定义看板角色可查询列表和筛选项，撤权和使用 API Key 均拒绝。"""
     target, sessions = feedback_target
     path = f"/api/agent/threads/{target['thread_id']}/turns/{target['turn_id']}/feedback"
     saved = await test_client.put(path, json={"run_id": target["run_id"], "rating": "like"}, headers=standard_user["headers"])
     assert saved.status_code == 200, saved.text
     assert (await test_client.get("/api/system/agent-feedback", headers=standard_user["headers"])).status_code == 403
-    async with sessions() as db:
-        await db.execute(update(User).where(User.uid == standard_user["user"]["uid"]).values(role="admin"))
-        await db.commit()
-    assert (await test_client.get("/api/system/agent-feedback", headers=standard_user["headers"])).status_code == 403
+    async with dashboard_reader(sessions, standard_user["user"]["id"]):
+        custom_page = await test_client.get("/api/system/agent-feedback", headers=standard_user["headers"])
+        assert custom_page.status_code == 200, custom_page.text
+        assert saved.json()["id"] in {row["id"] for row in custom_page.json()["items"]}
+        options = await test_client.get("/api/system/agent-feedback/agents", headers=standard_user["headers"])
+        assert options.status_code == 200 and feedback_agent in {row["agent_id"] for row in options.json()["agents"]}
+    assert (await test_client.get("/api/system/agent-feedback/agents", headers=standard_user["headers"])).status_code == 403
     key = await test_client.post(
         "/api/user/apikey/",
         headers=admin_headers,

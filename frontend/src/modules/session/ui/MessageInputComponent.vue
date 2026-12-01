@@ -68,9 +68,9 @@
           </div>
           <template v-else>
             <div
-              v-for="(item, index) in mentionItems.files"
+              v-for="item in mentionItems.files"
               :key="'file-' + item.value"
-              :class="['mention-item', 'file-item', { active: isItemSelected('file', index) }]"
+              :class="['mention-item', 'file-item', { active: isItemSelected(item) }]"
               @click="insertMention(item)"
             >
               <div class="file-info-left">
@@ -112,12 +112,12 @@
         <div v-if="mentionItems.knowledgeBases.length > 0" class="mention-group">
           <div class="mention-group-title">知识库</div>
           <div
-            v-for="(item, index) in mentionItems.knowledgeBases"
+            v-for="item in mentionItems.knowledgeBases"
             :key="'kb-' + item.value"
             :class="[
               'mention-item',
               'resource-item',
-              { active: isItemSelected('knowledge', index) }
+              { active: isItemSelected(item) }
             ]"
             @click="insertMention(item)"
           >
@@ -148,49 +148,14 @@
           </div>
         </div>
 
-        <!-- MCP 列表 -->
-        <div v-if="mentionItems.mcps.length > 0" class="mention-group">
-          <div class="mention-group-title">MCP</div>
+        <!-- 各类资源共用候选行 -->
+        <div v-for="group in mentionResourceGroups" :key="group.type" class="mention-group">
+          <div class="mention-group-title">{{ group.title }}</div>
+          <div v-if="group.hint" class="mention-search-placeholder" role="status">{{ group.hint }}</div>
           <div
-            v-for="(item, index) in mentionItems.mcps"
-            :key="'mcp-' + item.value"
-            :class="['mention-item', 'resource-item', { active: isItemSelected('mcp', index) }]"
-            @click="insertMention(item)"
-          >
-            <MentionResourceAvatar :item="item" />
-            <div class="resource-name">
-              <span
-                v-for="(part, pIdx) in splitTextByQuery(item.label, mentionQuery)"
-                :key="pIdx"
-                :class="{ 'query-match': part.isMatch }"
-                >{{ part.text }}</span
-              >
-            </div>
-            <div
-              v-if="getMentionDescription(item.description)"
-              class="resource-description"
-              :title="getMentionDescription(item.description)"
-            >
-              <span
-                v-for="(part, pIdx) in splitTextByQuery(
-                  getMentionDescription(item.description),
-                  mentionQuery
-                )"
-                :key="pIdx"
-                :class="{ 'query-match': part.isMatch }"
-                >{{ part.text }}</span
-              >
-            </div>
-          </div>
-        </div>
-
-        <!-- Skills 列表 -->
-        <div v-if="mentionItems.skills.length > 0" class="mention-group">
-          <div class="mention-group-title">Skills</div>
-          <div
-            v-for="(item, index) in mentionItems.skills"
-            :key="'skill-' + item.value"
-            :class="['mention-item', 'resource-item', { active: isItemSelected('skill', index) }]"
+            v-for="item in group.items"
+            :key="group.type + '-' + item.value"
+            :class="['mention-item', 'resource-item', { active: isItemSelected(item) }]"
             @click="insertMention(item)"
           >
             <MentionResourceAvatar :item="item" />
@@ -224,9 +189,9 @@
         <div v-if="mentionItems.agents.length > 0" class="mention-group">
           <div class="mention-group-title">智能体</div>
           <div
-            v-for="(item, index) in mentionItems.agents"
+            v-for="item in mentionItems.agents"
             :key="'agent-' + item.value"
-            :class="['mention-item', 'resource-item', { active: isItemSelected('agent', index) }]"
+            :class="['mention-item', 'resource-item', { active: isItemSelected(item) }]"
             @click="insertMention(item)"
           >
             <MentionResourceAvatar :item="item" />
@@ -270,10 +235,10 @@
             {{ mentionQuery ? '未找到标题匹配的对话，试试其他关键词' : '暂无可引用的对话' }}
           </div>
           <button
-            v-for="(item, index) in mentionItems.sessions"
+            v-for="item in mentionItems.sessions"
             :key="item.value"
             type="button"
-            :class="['mention-item', 'session-mention-item', { active: isItemSelected('session', index) }]"
+            :class="['mention-item', 'session-mention-item', { active: isItemSelected(item) }]"
             :title="item.label"
             @click="insertMention(item)"
           >
@@ -336,7 +301,8 @@ import {
   MessageCircle,
   Send as SendOutlined
 } from '@lucide/vue'
-import { searchMentionFiles, searchMentionSessions } from '@/apis/mention_api.js'
+import { searchMentionFiles, searchMentionSessions } from '@/apis/mention_api'
+import { devicesApi } from '@/apis/devices_api'
 import FileTypeIcon from '@/shared/ui/FileTypeIcon.vue'
 import ActionTrigger from '@/shared/ui/ActionTrigger.vue'
 import MentionToken from '@/modules/session/ui/MentionToken.vue'
@@ -488,7 +454,7 @@ const isLineBreakNode = (node) => isElementNode(node) && node.tagName === 'BR'
 const childIndex = (node) => Array.prototype.indexOf.call(node.parentNode?.childNodes || [], node)
 
 const getRawNodeLength = (node) => {
-  if (!node) return 0
+  if (!node || node.dataset?.editorPlaceholder) return 0
   if (isTextNode(node)) return node.textContent?.length || 0
   if (isMentionNode(node)) return node.dataset.mentionRaw?.length || 0
   if (isLineBreakNode(node)) return 1
@@ -499,7 +465,7 @@ const getRawNodeLength = (node) => {
 }
 
 const serializeEditorNode = (node) => {
-  if (!node) return ''
+  if (!node || node.dataset?.editorPlaceholder) return ''
   if (isTextNode(node)) return node.textContent || ''
   if (isMentionNode(node)) return node.dataset.mentionRaw || ''
   if (isLineBreakNode(node)) return '\n'
@@ -620,12 +586,22 @@ const renderEditorContent = (raw = '') => {
   unmountEditorMentions()
   editor.replaceChildren()
   parseMentionText(raw).forEach((segment) => {
-    editor.appendChild(
-      segment.kind === 'text'
-        ? document.createTextNode(segment.text)
-        : createEditorMentionElement(segment)
-    )
+    if (segment.kind !== 'text') {
+      editor.appendChild(createEditorMentionElement(segment))
+    } else {
+      // 显式 BR 让连续换行和末尾光标使用同一原始偏移。
+      segment.text.split('\n').forEach((line, index) => {
+        if (index) editor.appendChild(document.createElement('br'))
+        if (line) editor.appendChild(document.createTextNode(line))
+      })
+    }
   })
+  // 尾占位只承载光标，不进入正文、剪贴板或原始偏移。
+  if (raw.endsWith('\n')) {
+    const placeholder = document.createElement('br')
+    placeholder.dataset.editorPlaceholder = 'true'
+    editor.appendChild(placeholder)
+  }
   lastSyncedEditorValue = String(raw || '')
 }
 
@@ -796,7 +772,11 @@ const checkMentionTrigger = () => {
   return false
 }
 
-// 更新提及候选项
+/** 按展示名、稳定标识或说明筛选候选。 */
+const matchesMentionQuery = (item, lowerQuery) =>
+  [item.label, item.value, item.description, item.resourceId, item.tokenLabel, item.type]
+    .some((text) => String(text || '').toLowerCase().includes(lowerQuery))
+
 const updateMentionItems = (query = '') => {
   const normalizedQuery = String(query || '')
   clearTimeout(mentionSearchTimer)
@@ -809,22 +789,7 @@ const updateMentionItems = (query = '') => {
   const lowerQuery = normalizedQuery.toLowerCase()
   const { files = [] } = props.mention || {}
 
-  const filterItems = (list) =>
-    list.filter((item) => {
-      const searchTexts = [
-        item.label,
-        item.value,
-        item.description,
-        item.resourceId,
-        item.tokenLabel,
-        item.type
-      ]
-      return searchTexts.some((text) =>
-        String(text || '')
-          .toLowerCase()
-          .includes(lowerQuery)
-      )
-    })
+  const filterItems = (list) => list.filter((item) => matchesMentionQuery(item, lowerQuery))
 
   // 本地临时文件/附件候选项过滤
   const localFileItems = files.map((f) => {
@@ -845,6 +810,7 @@ const updateMentionItems = (query = '') => {
   const {
     knowledgeBases: knowledgeItems,
     mcps: mcpItems,
+    plugins: pluginItems,
     skills: skillItems,
     agents: agentItems
   } = mentionResourceItems.value
@@ -855,6 +821,7 @@ const updateMentionItems = (query = '') => {
     files: filteredLocalFiles,
     knowledgeBases: filterItems(knowledgeItems),
     mcps: filterItems(mcpItems),
+    plugins: filterItems(pluginItems),
     skills: filterItems(skillItems),
     agents: filterItems(agentItems).slice(0, 5)
   }
@@ -919,32 +886,15 @@ const updateMentionItems = (query = '') => {
   }, 250)
 }
 
-// 检查项是否被选中
-const isItemSelected = (type, index) => {
-  const selectedIndex = mentionSelectedIndex.value - addActions.value.length
-  if (selectedIndex < 0) return false
+const mentionResourceGroups = computed(() => [
+  { type: 'mcp', title: '连接器', items: mentionItems.value.mcps },
+  { type: 'plugin', title: '插件', items: mentionItems.value.plugins },
+  { type: 'skill', title: 'Skills', items: mentionItems.value.skills },
+  { type: 'device', title: '设备', items: matchingDevices.value, hint: deviceListHint.value }
+].filter((group) => group.items.length || group.hint))
 
-  const filesLen = mentionItems.value.files.length
-  const kbLen = mentionItems.value.knowledgeBases.length
-  const mcpLen = mentionItems.value.mcps.length
-  const skillsLen = mentionItems.value.skills.length
-  const agentsLen = mentionItems.value.agents.length
-
-  if (type === 'file') {
-    return selectedIndex === index
-  } else if (type === 'knowledge') {
-    return selectedIndex === filesLen + index
-  } else if (type === 'mcp') {
-    return selectedIndex === filesLen + kbLen + index
-  } else if (type === 'skill') {
-    return selectedIndex === filesLen + kbLen + mcpLen + index
-  } else if (type === 'agent') {
-    return selectedIndex === filesLen + kbLen + mcpLen + skillsLen + index
-  } else if (type === 'session') {
-    return selectedIndex === filesLen + kbLen + mcpLen + skillsLen + agentsLen + index
-  }
-  return false
-}
+// 高亮和键盘提交使用同一候选顺序。
+const isItemSelected = (item) => mentionSelectableItems.value[mentionSelectedIndex.value] === item
 
 // 是否有任何候选项
 const showFileSearchPrompt = computed(() => {
@@ -1012,8 +962,7 @@ const mentionSelectableItems = computed(() => [
   ...addActions.value,
   ...mentionItems.value.files,
   ...mentionItems.value.knowledgeBases,
-  ...mentionItems.value.mcps,
-  ...mentionItems.value.skills,
+  ...mentionResourceGroups.value.flatMap((group) => group.items),
   ...mentionItems.value.agents,
   ...mentionItems.value.sessions
 ])
@@ -1113,7 +1062,7 @@ const isDraggingFiles = ref(false)
 const hasTransferFiles = (dataTransfer) =>
   Array.from(dataTransfer?.types || []).some((type) => type === 'Files')
 
-const canAcceptUploadFiles = () => !props.disabled && !props.isLoading
+const canAcceptUploadFiles = () => props.enableUploads && !props.disabled
 
 /** 剪贴板里的全部图片：一次粘多张时不能只留第一张。 */
 const getImageFilesFromClipboard = (clipboardData) => {
@@ -1177,10 +1126,8 @@ const isImeCompositionKey = (e) => {
 
 // 处理键盘事件
 const handleKeyPress = (e) => {
-  // 组合态内的按键交给输入法处理，避免"确认上屏"的回车被误判为发送或弹窗确认
-  if (isImeCompositionKey(e)) {
-    return
-  }
+  // 输入法确认候选词期间，按键不参与发送、提及导航或换行处理。
+  if (isImeCompositionKey(e)) return
 
   // @ 提及键盘导航
   if (mentionPopupVisible.value) {
@@ -1192,6 +1139,16 @@ const handleKeyPress = (e) => {
 
   if (handleMentionDeletion(e)) {
     return
+  }
+
+  if (e.key === 'Backspace') {
+    const range = getRawSelectionRange()
+    const value = getEditorRawValue()
+    if (range.collapsed && value[range.start - 1] === '\n') {
+      e.preventDefault()
+      updateRawValue(replaceRawRange(value, range.start - 1, range.end, ''), range.start - 1)
+      return
+    }
   }
 
   if (e.key === 'Enter' && e.shiftKey) {
@@ -1308,7 +1265,13 @@ const handleSendOrStop = () => {
 // @ 提及功能状态
 const mentionPopupVisible = ref(false)
 const mentionQuery = ref('')
-const mentionItems = ref({ sessions: [], files: [], knowledgeBases: [], mcps: [], skills: [], agents: [] })
+const devices = ref([])
+const deviceListHint = ref('')
+const matchingDevices = computed(() => {
+  const query = mentionQuery.value.toLowerCase()
+  return devices.value.filter((item) => matchesMentionQuery(item, query))
+})
+const mentionItems = ref({ sessions: [], files: [], knowledgeBases: [], mcps: [], plugins: [], skills: [], agents: [] })
 const sessionSearchLoading = ref(false)
 const sessionSearchError = ref(false)
 const mentionSelectedIndex = ref(0)
@@ -1316,6 +1279,32 @@ const searchRequestId = ref(0)
 const isComposing = ref(false)
 let activeAbortController = null
 let mentionSearchTimer = null
+
+// 设备接口返回完整授权列表。每次打开时读取，输入关键词只筛选本次结果。
+watch(mentionPopupVisible, async (open, _previous, onCleanup) => {
+  devices.value = []
+  deviceListHint.value = open ? '正在加载设备…' : ''
+  if (!open) return
+  const controller = new AbortController()
+  onCleanup(() => controller.abort())
+  try {
+    const result = await devicesApi.list({ signal: controller.signal })
+    if (controller.signal.aborted) return
+    const selected = mentionSelectableItems.value[mentionSelectedIndex.value]
+    devices.value = result.devices.map(({ id, name }) => ({
+      type: 'device',
+      value: id,
+      label: name || id,
+      description: id,
+      insertValue: name ? `${id} ${name}` : id
+    }))
+    deviceListHint.value = result.state === 'login_required' ? '请前往个人空间的「设备与运行环境」，进入 aBridge 完成授权' : ''
+    const index = mentionSelectableItems.value.indexOf(selected)
+    if (index >= 0) mentionSelectedIndex.value = index
+  } catch {
+    if (!controller.signal.aborted) deviceListHint.value = '设备加载失败，重新打开可重试'
+  }
+}, { flush: 'sync' })
 
 const adjustTextareaHeight = () => {
   if (!inputRef.value) {
@@ -1379,7 +1368,13 @@ const handleEditorClick = () => {
 
 watch(
   () => props.mention,
-  () => inputRef.value?.querySelectorAll('[data-vue-mention]').forEach(renderEditorMention),
+  () => {
+    inputRef.value?.querySelectorAll('[data-vue-mention]').forEach(renderEditorMention)
+    if (mentionPopupVisible.value) {
+      mentionSelectedIndex.value = 0
+      updateMentionItems(mentionQuery.value)
+    }
+  },
   { deep: true }
 )
 

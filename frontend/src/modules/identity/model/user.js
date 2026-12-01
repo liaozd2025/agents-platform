@@ -96,16 +96,9 @@ export const useUserStore = defineStore('user', () => {
   }
 
   function logout() {
-    // 认证会话控制器的 abort 会取消所有正在进行的业务请求；记录调用堆栈用于定位误登出来源。
-    console.warn('[认证诊断] userStore.logout，正在取消当前会话请求', {
-      path: typeof window !== 'undefined' ? window.location.pathname : '',
-      userId: userId.value,
-      hasToken: Boolean(token.value),
-      stack: new Error().stack
-    })
     authSessionController.abort()
     authSessionController = new AbortController()
-
+    const previousToken = token.value
     // 清除状态
     token.value = ''
     userId.value = null
@@ -125,9 +118,9 @@ export const useUserStore = defineStore('user', () => {
     useProjectsStore().reset()
     useSessionFeedbackStore().reset()
 
-    // 只清除 token
-    localStorage.removeItem('user_token')
-    sessionTokenStorage?.removeItem('user_token')
+    // 另一个标签页可能已经写入替代会话。
+    if (localStorage.getItem('user_token') === previousToken) localStorage.removeItem('user_token')
+    if (sessionTokenStorage?.getItem('user_token') === previousToken) sessionTokenStorage.removeItem('user_token')
   }
 
   async function initialize(admin) {
@@ -214,12 +207,10 @@ export const useUserStore = defineStore('user', () => {
 
   // 上传头像
   async function uploadAvatar(file) {
+    const requestToken = token.value
     try {
       const data = await authApi.uploadAvatar(file)
-
-      // 更新本地头像状态
-      avatar.value = data.avatar_url
-
+      if (token.value === requestToken) avatar.value = data.avatar_url
       return data
     } catch (error) {
       console.error('头像上传错误:', error)
@@ -228,10 +219,11 @@ export const useUserStore = defineStore('user', () => {
   }
 
   // 获取当前用户信息
-  async function getCurrentUser(signal = authSessionController.signal) {
+  async function getCurrentUser() {
+    const requestToken = token.value
     try {
-      const userData = await authApi.getCurrentUser(signal)
-      signal.throwIfAborted()
+      const userData = await authApi.getCurrentUser()
+      if (token.value !== requestToken) return
 
       // 更新本地状态
       userId.value = userData.id
@@ -278,10 +270,10 @@ export const useUserStore = defineStore('user', () => {
 
   // 更新个人资料
   async function updateProfile(profileData) {
+    const requestToken = token.value
     try {
       const userData = await authApi.updateProfile(profileData)
-
-      // 更新本地状态
+      if (token.value !== requestToken) return userData
       if (typeof userData.username === 'string') {
         username.value = userData.username
       }
@@ -325,7 +317,6 @@ export const useUserStore = defineStore('user', () => {
     checkFirstRun,
     getAuthHeaders,
     getAuthSignal,
-    // 供 OIDC 回调等非表单登录入口复用，统一按勾选状态选择令牌存储位置
     persistToken,
     getUsers,
     createUser,
@@ -352,4 +343,8 @@ configureApiAuth({
   }
 })
 
-export const checkSuperAdminPermission = () => useUserStore().isSuperAdmin
+// 检查当前用户是否有超级管理员权限
+export const checkSuperAdminPermission = () => {
+  const userStore = useUserStore()
+  return userStore.isSuperAdmin
+}

@@ -2,11 +2,13 @@
 
 import asyncio
 import inspect
+import time
 
 from yuxi.bootstrap.capabilities import knowledge_enabled
 from yuxi.infrastructure.observability.logging import logger
 from yuxi.infrastructure.postgres.manager import pg_manager
 from yuxi.infrastructure.postgres.schema import require_current_schema
+from yuxi.infrastructure.redis import get_async_redis_client
 from yuxi.infrastructure.worker_health import (
     JOB_RECONCILIATION_HEALTH_KEY,
     JOB_RECONCILIATION_HEALTH_TTL_SECONDS,
@@ -23,15 +25,23 @@ from yuxi.modules.agents.services.leases import (
     reconcile_expired_run_leases,
     reconcile_pending_runtime_cleanups,
 )
+from yuxi.modules.agents.services.scheduled_tasks import claim_and_dispatch_due_jobs, recover_scheduled_dispatches
 from yuxi.modules.agents.services.scheduler import recover_pending_dispatches
+from yuxi.modules.identity.provider import require_provider_config
 from yuxi.modules.identity.security import AuthUtils
 from yuxi.modules.knowledge.mcp.auth import require_knowledge_delegation_config
-from yuxi.modules.schedules.service import claim_and_dispatch_due_jobs, recover_scheduled_dispatches
+from yuxi.modules.workspace.services.quota import get_workspace_quota_bytes, scan_workspace_usage
 from yuxi.workers.background_jobs import reconcile_and_publish_jobs
 
 _RECONCILIATION_TASK_KEY = "agent_run_reconciliation_task"
 _JOB_RECONCILIATION_TASK_KEY = "background_job_reconciliation_task"
 _SANDBOX_CLEANUP_TASK_KEY = "sandbox_cleanup_task"
+_CHECKPOINT_SWEEP_TASK_KEY = "checkpoint_sweep_task"
+_WORKSPACE_USAGE_TASK_KEY = "workspace_usage_task"
+
+CHECKPOINT_SWEEP_INTERVAL_SECONDS = 24 * 3600
+CHECKPOINT_SWEEP_SLOT_KEY = "yuxi:checkpoint-sweep:slot"
+WORKSPACE_USAGE_SCAN_INTERVAL_SECONDS = 300
 
 
 async def startup(ctx: dict) -> None:
@@ -44,6 +54,8 @@ async def startup(ctx: dict) -> None:
     if knowledge:
         require_knowledge_delegation_config()
     AuthUtils.require_security_secrets()
+    require_provider_config()
+    get_workspace_quota_bytes()
     from yuxi.modules.agents.runtime.sandbox import check_sandbox_provider
 
     await check_sandbox_provider()
@@ -67,6 +79,8 @@ async def startup(ctx: dict) -> None:
     ctx[_RECONCILIATION_TASK_KEY] = asyncio.create_task(_reconcile_agent_run_leases_forever())
     ctx[_JOB_RECONCILIATION_TASK_KEY] = asyncio.create_task(_reconcile_background_jobs_forever())
     ctx[_SANDBOX_CLEANUP_TASK_KEY] = asyncio.create_task(_reconcile_sandboxes_forever())
+    ctx[_CHECKPOINT_SWEEP_TASK_KEY] = asyncio.create_task(_sweep_checkpoint_garbage_forever())
+    ctx[_WORKSPACE_USAGE_TASK_KEY] = asyncio.create_task(_scan_workspace_usage_forever())
 
 
 async def shutdown(ctx: dict) -> None:
@@ -77,6 +91,8 @@ async def shutdown(ctx: dict) -> None:
             ctx.pop(_RECONCILIATION_TASK_KEY, None),
             ctx.pop(_JOB_RECONCILIATION_TASK_KEY, None),
             ctx.pop(_SANDBOX_CLEANUP_TASK_KEY, None),
+            ctx.pop(_CHECKPOINT_SWEEP_TASK_KEY, None),
+            ctx.pop(_WORKSPACE_USAGE_TASK_KEY, None),
         ]
         reconciliation_tasks = [task for task in reconciliation_tasks if task is not None]
         for task in reconciliation_tasks:
@@ -107,6 +123,17 @@ async def _reconcile_agent_run_leases_forever() -> None:
         await _reconcile_agent_runs_once()
 
 
+async def _scan_workspace_usage_forever() -> None:
+    """独立于 ARQ 作业槽周期巡检，单轮异常后仍可继续。"""
+    while True:
+        try:
+            async with asyncio.timeout(3600):
+                await scan_workspace_usage()
+        except Exception:
+            logger.exception("个人空间用量巡检未完成")
+        await asyncio.sleep(WORKSPACE_USAGE_SCAN_INTERVAL_SECONDS)
+
+
 async def _reconcile_agent_runs_once() -> None:
     """隔离阶段错误；只有完整成功才续报恢复能力健康。"""
     healthy = True
@@ -123,7 +150,7 @@ async def _reconcile_agent_runs_once() -> None:
             await operation()
         except Exception:
             healthy = False
-            logger.exception("Agent reconciliation failed: phase=%s", phase)
+            logger.exception("Agent reconciliation failed: phase={}", phase)
     if healthy:
         try:
             await _publish_reconciliation_health()
@@ -148,12 +175,12 @@ async def _reconcile_background_jobs_forever() -> None:
         try:
             reconciled = await reconcile_and_publish_jobs()
             if reconciled:
-                logger.warning("Reconciled expired durable jobs: count=%s", len(reconciled))
+                logger.warning("Reconciled expired durable jobs: count={}", len(reconciled))
             await _publish_job_reconciliation_health()
         except asyncio.CancelledError:
             raise
         except Exception:
-            logger.error("Failed to reconcile durable jobs", exc_info=True)
+            logger.opt(exception=True).error("Failed to reconcile durable jobs")
 
 
 async def _publish_job_reconciliation_health() -> None:
@@ -173,3 +200,32 @@ async def _reconcile_sandboxes_forever() -> None:
         except Exception:
             logger.exception("Sandbox cleanup reconciliation failed")
         await asyncio.sleep(RUN_RECONCILIATION_SECONDS)
+
+
+async def _sweep_checkpoint_garbage_if_leader() -> None:
+    """每日一个 Redis 槽位锁：多副本只有一个实例执行兜底清扫。"""
+    redis = await get_async_redis_client()
+    slot = int(time.time() // CHECKPOINT_SWEEP_INTERVAL_SECONDS)
+    acquired = await redis.set(
+        f"{CHECKPOINT_SWEEP_SLOT_KEY}:{slot}",
+        WORKER_ID,
+        nx=True,
+        ex=CHECKPOINT_SWEEP_INTERVAL_SECONDS * 2,
+    )
+    if not acquired:
+        return
+    from yuxi.modules.agents.services.checkpoint_retention import sweep_checkpoint_garbage
+
+    await sweep_checkpoint_garbage()
+
+
+async def _sweep_checkpoint_garbage_forever() -> None:
+    """checkpoint 兜底清扫循环：启动即追一次（补停机欠账），之后每日一次。"""
+    while True:
+        try:
+            await _sweep_checkpoint_garbage_if_leader()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Checkpoint garbage sweep failed")
+        await asyncio.sleep(CHECKPOINT_SWEEP_INTERVAL_SECONDS)

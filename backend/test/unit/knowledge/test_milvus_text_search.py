@@ -1,5 +1,5 @@
 import json
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -30,6 +30,39 @@ async def test_text_constraints_reach_every_retrieval_channel(search_mode):
         assert 'TEXT_MATCH(content, "Milvus") and TEXT_MATCH(content, "LangGraph")' in expression
         assert 'not TEXT_MATCH(content, "legacy")' in expression
         assert 'PHRASE_MATCH(content, "知识 检索", 0)' in expression
+
+
+async def test_active_generation_expression_size_depends_only_on_generation_count(monkeypatch):
+    """同一代次增加文件只增加绑定值，表达式保持原长度。"""
+    rows = [("first", 1), ("second", 2)]
+    monkeypatch.setattr(milvus_module.KnowledgeFileRepository, "list_active_generations", AsyncMock(return_value=rows))
+    kb = object.__new__(MilvusKB)
+    original, _ = await kb._build_active_generation_expr("db")
+    extra_ids = [f"file-{i}" for i in range(4096)]
+    rows.extend((file_id, 1) for file_id in extra_ids)
+    expr, params = await kb._build_active_generation_expr("db")
+    assert set(expr.split(" or ")) == {"(generation == 1 and file_id in {files_1})", "(generation == 2 and file_id in {files_2})"}
+    assert expr == original
+    assert params == {"files_1": ["first", *extra_ids], "files_2": ["second"]}
+
+    rows.clear()
+    assert await kb._build_active_generation_expr("db") == ("file_id in []", {})
+
+
+async def test_explicit_file_ids_only_narrow_the_active_generation_filter():
+    """调用方 file_ids 不能替换活动代次条件。空列表不返回任何文件。"""
+
+    collection = FakeCollection()
+    kb = make_kb(collection)
+    await kb.aquery("query", "db", config=make_query_config(), file_ids=["file-9"])
+    expression = collection.search_calls[0]["expr"]
+    assert "generation == 1 and file_id in {files_1}" in expression
+    assert collection.search_calls[0]["expr_params"] == {"files_1": ["file-1"]}
+    assert 'file_id in ["file-9"]' in expression
+
+    empty = FakeCollection()
+    await make_kb(empty).aquery("query", "db", config=make_query_config(), file_ids=[])
+    assert "file_id in []" in empty.search_calls[0]["expr"]
 
 
 def test_filter_literals_escape_expression_syntax():
@@ -76,7 +109,7 @@ def test_highlight_segments_preserve_full_content_and_literal_markup():
 async def test_graph_candidates_cannot_bypass_text_constraints():
     """图谱候选必须再次匹配同一集合中的文本与文件条件。"""
     collection = FakeCollection()
-    collection.query = lambda **kwargs: [{"chunk_id": "allowed"}]
+    collection.query = Mock(return_value=[{"chunk_id": "allowed"}])
     kb = make_kb(collection)
     kb._retrieve_graph_chunks = AsyncMock(
         return_value=[
@@ -92,6 +125,9 @@ async def test_graph_candidates_cannot_bypass_text_constraints():
         required_terms="Milvus",
         use_graph_retrieval=True,
     )
+    graph_filter = collection.query.call_args.kwargs
+    assert "generation == 1 and file_id in {files_1}" in graph_filter["expr"]
+    assert graph_filter["expr_params"] == {"files_1": ["file-1"]}
     assert "excluded" not in [chunk["metadata"]["chunk_id"] for chunk in chunks]
     assert "allowed" in [chunk["metadata"]["chunk_id"] for chunk in chunks]
     assert all(chunk["score_type"] == "fusion" for chunk in chunks)

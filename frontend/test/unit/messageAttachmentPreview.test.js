@@ -34,6 +34,7 @@ test('用户消息附件卡片点击后 emit open-attachment 事件', () => {
 test('聊天组件监听附件点击并复用 artifact 预览打开右侧面板', () => {
   const source = readSource('modules/session/ui/SessionWorkspace.vue')
 
-  assert.match(source, /@open-attachment="openPanelPreview"/)
-  assert.match(source, /const openPanelPreview = \(file, keepTreeOpen = false\) => \{\s*if \(!file\?\.path\) return/)
+  assert.match(readSource('modules/session/ui/ThreadTimeline.vue'), /@open-attachment="emit\('open-preview', \$event\)"/)
+  assert.match(readSource('modules/session/ui/SessionThreadView.vue'), /@open-preview="emit\('open-preview', \$event, currentChatId\)"/)
+  assert.match(source, /@open-preview="openPanelPreview"/)
 })

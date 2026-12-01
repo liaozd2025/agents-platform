@@ -14,31 +14,32 @@
       @keydown.enter.self="toggleExpand"
       @keydown.space.self.prevent="toggleExpand"
     >
-      <!-- Fixed Status Icon -->
-      <slot name="icon" :status="effectiveStatus">
-      <span v-if="effectiveStatus === 'completed'">
-        <component v-if="toolIcon" :is="toolIcon" size="15" class="tool-loader tool-success" />
-        <CheckCircle v-else size="15" class="tool-loader tool-success" />
+      <!-- 图标与标题共用父级颜色，调用状态只改变图形与文字。 -->
+      <span class="tool-status-icon" :class="`tool-status-icon--${effectiveStatus}`">
+        <slot name="icon" :status="effectiveStatus">
+          <Loader
+            v-if="effectiveStatus === 'running' && appearance !== 'timeline-preview'"
+            size="15"
+            class="tool-loader rotate"
+          />
+          <Clock v-else-if="effectiveStatus === 'waiting'" size="15" class="tool-loader" />
+          <component
+            v-else
+            :is="toolIcon || (effectiveStatus === 'completed' ? CheckCircle : Wrench)"
+            size="15"
+            class="tool-loader"
+            aria-hidden="true"
+          />
+        </slot>
       </span>
-      <span v-else-if="['error', 'incomplete'].includes(effectiveStatus)">
-        <XCircle size="15" class="tool-loader tool-error" />
-      </span>
-      <span v-else-if="effectiveStatus === 'waiting'"><Clock size="15" class="tool-loader tool-loading" /></span>
-      <span v-else-if="['cancelled', 'interrupted', 'steered'].includes(effectiveStatus)">
-        <PauseCircle size="15" class="tool-loader" />
-      </span>
-      <span v-else>
-        <Loader size="15" class="tool-loader rotate tool-loading" />
-      </span>
-      </slot>
 
       <!-- Content Area with Slots -->
       <div class="tool-header-content">
         <!-- Generic Header Slot (Overrides specific slots if provided) -->
         <template v-if="$slots.header">
           <slot name="header" :tool-call="toolCall" :tool-name="toolName"></slot>
-          <span v-if="summaryOnly && effectiveStatus === 'error'" class="tool-incomplete-label">执行失败</span>
-          <span v-else-if="effectiveStatus === 'incomplete'" class="tool-incomplete-label">已中断</span>
+          <span v-if="effectiveStatus === 'error'" class="tool-incomplete-label">{{ errorLabel }}</span>
+          <span v-else-if="effectiveStatus === 'incomplete'" class="tool-incomplete-label">{{ incompleteLabel }}</span>
           <span v-else-if="effectiveStatus === 'waiting'" class="tool-incomplete-label"
             >等待协作</span
           >
@@ -65,11 +66,11 @@
             <span v-if="toolCall.error_message">（{{ toolCall.error_message }}）</span>
           </slot>
 
-          <span v-else-if="effectiveStatus === 'waiting'">{{ toolName }} · 等待协作</span>
-          <span v-else-if="effectiveStatus === 'incomplete'">{{ toolName }} · 已中断</span>
-          <span v-else-if="['cancelled', 'interrupted', 'steered'].includes(effectiveStatus)">
-            {{ toolName }} ·
-            {{ { cancelled: '已取消', interrupted: '已中断', steered: '已让位' }[effectiveStatus] }}
+          <span v-else-if="effectiveStatus === 'waiting'">
+            工具&nbsp; <span class="tool-name">{{ toolName }}</span> &nbsp; 等待协作
+          </span>
+          <span v-else-if="effectiveStatus === 'incomplete'">
+            工具&nbsp; <span class="tool-name">{{ toolName }}</span> &nbsp; {{ incompleteLabel }}
           </span>
 
           <slot name="header-running" v-else :tool-name="toolName">
@@ -80,17 +81,26 @@
 
       <!-- Fixed Expand Icon -->
       <span v-if="!summaryOnly" class="tool-expand-icon">
-        <ChevronRight v-if="headerAction" size="14" />
-        <ChevronsDownUp v-else-if="isExpanded" size="14" />
-        <ChevronsUpDown v-else size="14" />
+        <ChevronRight v-if="headerAction" size="14" aria-hidden="true" />
+        <ChevronsDownUp v-else-if="isExpanded" size="14" aria-hidden="true" />
+        <ChevronsUpDown v-else size="14" aria-hidden="true" />
       </span>
     </div>
 
     <!-- Content Area -->
     <CollapseTransition>
-      <div v-if="!summaryOnly && !headerAction && isExpanded" class="tool-content">
+      <div v-if="!summaryOnly && !headerAction && isExpanded" class="tool-content" :class="{ 'has-command': command }">
+        <div v-if="command" class="shell-panel">
+          <span class="shell-label">Shell</span>
+          <details class="shell-command">
+            <summary>
+              <code>{{ command }}</code>
+              <ChevronDown :size="14" aria-hidden="true" />
+            </summary>
+          </details>
+        </div>
         <!-- Params Slot -->
-        <div class="tool-params" v-if="hasParams && !hideParams">
+        <div v-if="!command && hasParams && !hideParams" class="tool-params">
           <slot name="params" :tool-call="toolCall" :args="formattedArgs">
             <div class="tool-params-content">
               <strong>参数: </strong>
@@ -100,11 +110,20 @@
         </div>
 
         <!-- Result Slot -->
-        <div class="tool-result" v-if="hasResult || forceShowResult || hasToolError">
+        <div
+          v-if="hasResult || forceShowResult || hasToolError"
+          class="tool-result"
+          :tabindex="command ? 0 : undefined"
+          :role="command ? 'region' : undefined"
+          :aria-label="command ? '命令结果' : undefined"
+        >
           <div v-if="hasToolError" class="tool-error-result">
-            <ToolResultContent
-              :content="hasResult ? resultContent : toolCall.error_message || '工具执行失败'"
-            />
+            <!-- 插槽只覆盖错误正文，工具失败状态仍由基础卡片拥有。 -->
+            <slot name="error-result" :result-content="resultContent">
+              <ToolResultContent
+                :content="hasResult ? resultContent : toolCall.error_message || '工具执行失败'"
+              />
+            </slot>
           </div>
           <slot v-else name="result" :tool-call="toolCall" :result-content="resultContent">
             <div class="tool-result-content" :data-tool-call-id="toolCall.id">
@@ -127,14 +146,14 @@
 <script setup>
 import { ref, computed } from 'vue'
 import {
-  Loader,
   ChevronRight,
+  ChevronDown,
+  Clock,
+  Loader,
   ChevronsUpDown,
   ChevronsDownUp,
-  XCircle,
-  Clock,
-  CheckCircle,
-  PauseCircle
+  Wrench,
+  CheckCircle
 } from '@lucide/vue'
 import { useAgentStore } from '@/modules/agents'
 import { storeToRefs } from 'pinia'
@@ -150,6 +169,10 @@ import {
 import { getToolCallResultContent } from '@/modules/session/model/toolCallProjection'
 
 const props = defineProps({
+  icon: { type: [Object, Function], default: null },
+  command: { type: String, default: '' },
+  incompleteLabel: { type: String, default: '已中断' },
+  errorLabel: { type: String, default: '执行失败' },
   headerAction: { type: Function, default: null },
   // 仅展示动作摘要的工具没有展开入口，完整回执由消息调试面板承载。
   summaryOnly: { type: Boolean, default: false },
@@ -185,7 +208,7 @@ const agentStore = useAgentStore()
 const { availableTools, toolMetadata } = storeToRefs(agentStore)
 
 const isExpanded = ref(props.defaultExpanded)
-const isTimeline = computed(() => props.appearance === 'timeline')
+const isTimeline = computed(() => ['timeline', 'timeline-preview'].includes(props.appearance))
 
 const toggleExpand = () => {
   if (props.summaryOnly) return
@@ -211,7 +234,7 @@ const toolId = computed(() => getToolCallId(props.toolCall))
 
 const toolName = computed(() => {
   const tool = findToolInList(toolId.value, toolMetadataList.value)
-  return tool ? tool.name : getToolName(toolId.value)
+  return tool?.name && tool.name !== toolId.value ? tool.name : getToolName(toolId.value)
 })
 
 const toolMetadataList = computed(() =>
@@ -223,7 +246,7 @@ const toolMetadataList = computed(() =>
 )
 
 // Tool Icon Mapping
-const toolIcon = computed(() => getToolIcon(toolId.value))
+const toolIcon = computed(() => props.icon || getToolIcon(toolId.value))
 
 // Args Logic
 const formattedArgs = computed(() => {
@@ -244,8 +267,19 @@ const formattedArgs = computed(() => {
 })
 
 const hasParams = computed(() => {
-  const argsStr = String(props.toolCall.args || props.toolCall.function?.arguments || '')
-  return argsStr.length > 2
+  let args = formattedArgs.value
+  if (typeof args === 'string') {
+    args = args.trim()
+    if (!args) return false
+    try {
+      args = JSON.parse(args)
+    } catch {
+      // 流式未完成或非 JSON 参数仍需展示已有内容。
+      return true
+    }
+  }
+  if (args == null || args === '') return false
+  return typeof args !== 'object' || Object.keys(args).length > 0
 })
 
 // Result Logic
@@ -274,7 +308,7 @@ const hasResult = computed(() => {
     padding: 6px 10px;
     font-size: 13px;
     font-weight: 500;
-    color: var(--gray-800);
+    color: var(--gray-600);
     border-bottom: 1px solid var(--gray-50);
     display: flex;
     align-items: center;
@@ -291,43 +325,27 @@ const hasResult = computed(() => {
 
     &:hover {
       background-color: var(--gray-25);
-    }
-
-    & > span {
-      display: flex;
-      align-items: center;
+      color: var(--gray-800);
     }
 
     .tool-name {
       font-weight: 600;
-      color: var(--main-700);
     }
 
-    .tool-loader {
-      margin-top: 0;
-      color: var(--main-600);
+    .tool-status-icon {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
     }
 
     .tool-loader.rotate {
       animation: rotate 2s linear infinite;
     }
 
-    .tool-loader.tool-success {
-      color: var(--color-success-500);
-    }
-
-    .tool-loader.tool-error {
-      color: var(--color-error-500);
-    }
-
-    .tool-loader.tool-loading {
-      color: var(--color-info-500);
-    }
-
     .tool-expand-icon {
       flex-shrink: 0;
       margin-left: auto;
-      color: var(--gray-300);
       display: flex;
       align-items: center;
     }
@@ -340,7 +358,6 @@ const hasResult = computed(() => {
       overflow: hidden;
       white-space: nowrap;
       text-overflow: ellipsis;
-      color: var(--gray-600);
 
       .tool-incomplete-label {
         flex-shrink: 0;
@@ -351,23 +368,19 @@ const hasResult = computed(() => {
         display: flex;
         align-items: center;
         gap: 8px;
-        font-size: 13px;
         width: 100%;
         overflow: hidden;
 
         .note {
           font-weight: 500;
-          color: var(--gray-600);
           flex-shrink: 0;
         }
 
         .separator {
-          color: var(--gray-300);
           flex-shrink: 0;
         }
 
         .description {
-          color: var(--gray-600);
           overflow: hidden;
           text-overflow: ellipsis;
           white-space: nowrap;
@@ -376,27 +389,15 @@ const hasResult = computed(() => {
       }
 
       :deep(.keywords) {
-        color: var(--main-700);
         font-weight: 600;
       }
 
       :deep(.tag) {
         font-size: 11px;
-        color: var(--gray-500);
-        // background-color: var(--gray-50);
         padding: 0px 4px;
         border-radius: 4px;
         margin-left: 8px;
         white-space: nowrap;
-
-        &.success {
-          color: var(--color-success-500);
-          // background-color: var(--color-success-50);
-        }
-        &.error {
-          color: var(--color-error-500);
-          // background-color: var(--color-error-50);
-        }
       }
     }
   }
@@ -428,6 +429,10 @@ const hasResult = computed(() => {
     .tool-header-content :deep(.sep-header) { width: auto; }
   }
 
+  &:not(.is-collapsed) .tool-header {
+    color: var(--gray-800);
+  }
+
   &.is-collapsed {
     .tool-header {
       border-bottom: none;
@@ -443,36 +448,28 @@ const hasResult = computed(() => {
     position: relative;
 
     .tool-header {
-      padding: 4px 0;
+      padding: 0;
+      min-height: 28px;
       background-color: transparent;
       border-bottom: none;
-      color: var(--gray-500);
-      gap: 10px;
+      border-radius: 4px;
+      gap: 8px;
 
-      &:hover {
-        background-color: transparent;
-        color: var(--gray-700);
-      }
-
-      .tool-name {
-        color: var(--gray-600);
-      }
-
-      .tool-loader {
-        color: var(--gray-600);
-
-        &.tool-error {
-          color: var(--color-error-500);
-        }
-      }
-
-      .tool-expand-icon {
-        opacity: 0.5;
+      &:is(:hover, :focus-visible) {
+        color: var(--gray-800);
       }
 
       .tool-header-content {
-        font-size: 13px;
-        color: var(--gray-500);
+        flex: 0 1 auto;
+      }
+
+      .tool-expand-icon {
+        margin-left: 0;
+        opacity: 0;
+      }
+
+      &:is(:hover, :focus-visible, [aria-expanded='true']) .tool-expand-icon {
+        opacity: 1;
       }
     }
 
@@ -481,8 +478,26 @@ const hasResult = computed(() => {
       padding-left: 8px;
       border-left: 1px solid var(--gray-100);
 
-      &:hover {
+      &:hover:not(.has-command) {
         border-left-color: var(--gray-400);
+      }
+
+      &.has-command {
+        position: relative;
+
+        &::before {
+          position: absolute;
+          inset-block: -1px;
+          // 竖线与 15px 工具图标的中心对齐。
+          left: -17px;
+          width: 1px;
+          background: var(--gray-100);
+          content: '';
+        }
+
+        &:is(:hover, :focus-within)::before {
+          background: var(--gray-400);
+        }
       }
 
       .tool-params {
@@ -490,6 +505,86 @@ const hasResult = computed(() => {
         background-color: transparent;
         border-bottom: none;
       }
+    }
+  }
+
+  .tool-content.has-command {
+    margin: 4px 0 8px 23px;
+    padding: 0;
+    border: 1px solid var(--gray-150);
+    border-radius: 8px;
+    background: var(--gray-25);
+
+    .shell-panel {
+      padding: 8px 12px;
+    }
+
+    .shell-label {
+      display: block;
+      margin-bottom: 4px;
+      color: var(--gray-600);
+      font-size: 12px;
+    }
+
+    .shell-command > summary {
+      display: flex;
+      align-items: flex-start;
+      gap: 8px;
+      color: var(--gray-700);
+      cursor: pointer;
+
+      svg {
+        flex-shrink: 0;
+        margin-top: 2px;
+        opacity: 0;
+      }
+
+      code {
+        display: -webkit-box;
+        -webkit-box-orient: vertical;
+        -webkit-line-clamp: 2;
+        overflow: hidden;
+        overflow-wrap: anywhere;
+        white-space: pre-wrap;
+        font-size: 12px;
+        line-height: 18px;
+        user-select: text;
+      }
+    }
+
+    .shell-command > summary:is(:hover, :focus-visible) svg,
+    .shell-command[open] > summary svg {
+      opacity: 1;
+    }
+
+    .shell-command[open] > summary {
+      code { display: block; }
+      svg { transform: rotate(180deg); }
+    }
+
+    .tool-result {
+      max-height: 240px;
+      overflow: auto;
+      padding: 8px 12px;
+      border-top: 1px solid var(--gray-150);
+
+      .default-result,
+      .default-content {
+        padding: 0;
+        background: transparent;
+      }
+
+      :deep(.tool-result-blocks > pre) {
+        padding: 0;
+        max-height: none;
+        overflow: visible;
+        background: transparent;
+      }
+    }
+
+    :is(summary, .tool-result):focus-visible {
+      outline: 2px solid var(--main-300);
+      outline-offset: -2px;
     }
   }
 }

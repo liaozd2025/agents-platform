@@ -66,6 +66,9 @@ async def test_worker_startup_prepares_runtime_and_recovers_jobs(monkeypatch: py
     async def fake_claim_and_dispatch_due_jobs():
         calls.append("claim_and_dispatch_due_jobs")
 
+    async def fake_checkpoint_sweep_loop():
+        calls.append("checkpoint_sweep_loop")
+
     monkeypatch.setattr(worker_bootstrap.pg_manager, "initialize", fake_initialize)
     monkeypatch.setattr(worker_bootstrap, "require_current_schema", fake_require_current_schema)
     monkeypatch.setattr(option_values, "invalidate_option_cache", fake_invalidate_option_cache)
@@ -84,13 +87,16 @@ async def test_worker_startup_prepares_runtime_and_recovers_jobs(monkeypatch: py
     monkeypatch.setattr(worker_bootstrap, "reconcile_and_publish_jobs", fake_reconcile_and_publish_jobs)
     monkeypatch.setattr(worker_bootstrap, "_reconcile_background_jobs_forever", fake_job_reconciliation_loop)
     monkeypatch.setattr(worker_bootstrap, "_reconcile_sandboxes_forever", AsyncMock())
+    monkeypatch.setattr(worker_bootstrap, "_sweep_checkpoint_garbage_forever", fake_checkpoint_sweep_loop)
     monkeypatch.setattr(worker_bootstrap, "recover_scheduled_dispatches", fake_recover_scheduled_dispatches)
     monkeypatch.setattr(worker_bootstrap, "claim_and_dispatch_due_jobs", fake_claim_and_dispatch_due_jobs)
+    monkeypatch.setattr(worker_bootstrap, "_scan_workspace_usage_forever", AsyncMock())
 
     ctx = {}
     await worker_bootstrap.startup(ctx)
     await ctx[worker_bootstrap._RECONCILIATION_TASK_KEY]
     await ctx[worker_bootstrap._JOB_RECONCILIATION_TASK_KEY]
+    await ctx[worker_bootstrap._CHECKPOINT_SWEEP_TASK_KEY]
 
     assert calls == [
         "initialize",
@@ -106,8 +112,28 @@ async def test_worker_startup_prepares_runtime_and_recovers_jobs(monkeypatch: py
         "publish_job_reconciliation_health",
         "reconciliation_loop",
         "job_reconciliation_loop",
+        "checkpoint_sweep_loop",
     ]
     assert ctx["worker_id"] == worker_bootstrap.WORKER_ID
+    await ctx[worker_bootstrap._WORKSPACE_USAGE_TASK_KEY]
+
+
+async def test_workspace_maintenance_retries_on_next_interval_after_failure(monkeypatch):
+    """巡检独立启动，并且一次数据库故障不取消后续周期。"""
+    attempts = 0
+
+    async def scan():
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise OSError("database unavailable")
+        raise asyncio.CancelledError()
+
+    monkeypatch.setattr(worker_bootstrap, "scan_workspace_usage", scan)
+    monkeypatch.setattr(worker_bootstrap, "WORKSPACE_USAGE_SCAN_INTERVAL_SECONDS", 0)
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(worker_bootstrap._scan_workspace_usage_forever(), 1)
+    assert attempts == 2
 
 
 @pytest.mark.asyncio

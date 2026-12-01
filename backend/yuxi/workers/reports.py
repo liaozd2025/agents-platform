@@ -28,7 +28,7 @@ async def process_report_template_parse(ctx: dict, template_ids: list[str]) -> d
                 template = await parse_and_finalize(session, template)
                 status = template.status
         except Exception as exc:  # 单份模板的异常不能中断整批
-            logger.warning("报表模板后台解析异常 template_id=%s: %s", template_id, exc)
+            logger.warning("报表模板后台解析异常 template_id={}: {}", template_id, exc)
             status = "failed"
         counts[status] = counts.get(status, 0) + 1
     return counts

@@ -11,6 +11,7 @@ SHARED_SKILLS_PATH = "/home/user/skills"
 PERSONAL_SKILLS_PATH = f"{WORKSPACE_PATH.rstrip('/')}/agents/skills"
 LARGE_TOOL_RESULTS_DIR_NAME = "large_tool_results"
 CONVERSATION_HISTORY_DIR_NAME = "conversation_history"
+TOOL_MEDIA_DIR_NAME = "tool_media"
 
 
 def normalize_runtime_path(path: str) -> str:
@@ -59,6 +60,14 @@ def workdir_runtime_paths(workdir_path: str) -> tuple[str, str]:
     )
 
 
+def workdir_tool_media_dir(workdir_path: str) -> str:
+    """返回当前 Workdir runtime 的工具图片媒体目录。"""
+    normalized = normalize_runtime_path(workdir_path).rstrip("/")
+    if not normalized.startswith(f"{WORKSPACE_PATH.rstrip('/')}/"):
+        raise ValueError("workdir_path must be a Backend runtime path")
+    return f"{normalized}/outputs/{TOOL_MEDIA_DIR_NAME}"
+
+
 def runtime_workspace_path(workspace_path: str) -> str:
     """把 UserWorkspace scope 映射到 Sandbox Workspace runtime。"""
     pure = PurePosixPath(normalize_workspace_scope(workspace_path))
@@ -97,6 +106,13 @@ def workdir_scope_from_runtime_path(workdir_path: str, runtime_path: str) -> str
     return f"/{normalized[len(root) + 1 :]}"
 
 
+def is_conversation_archive_path(path: str) -> bool:
+    """会话压缩留档目录及其内容。tool_media 与其他 outputs 文件不在此列。"""
+    parts = [part for part in PurePosixPath(str(path or "")).parts if part not in {"", "/"}]
+    archives = {LARGE_TOOL_RESULTS_DIR_NAME, CONVERSATION_HISTORY_DIR_NAME}
+    return any(part == "outputs" and index + 1 < len(parts) and parts[index + 1] in archives for index, part in enumerate(parts))
+
+
 def is_runtime_path(path: str) -> bool:
     """判断绝对路径是否属于 Agent Backend 的 runtime 命名空间。"""
     try:
@@ -110,9 +126,11 @@ def is_runtime_path(path: str) -> bool:
 __all__ = [
     "CONVERSATION_HISTORY_DIR_NAME",
     "LARGE_TOOL_RESULTS_DIR_NAME",
+    "TOOL_MEDIA_DIR_NAME",
     "WORKSPACE_PATH",
     "PERSONAL_SKILLS_PATH",
     "SHARED_SKILLS_PATH",
+    "is_conversation_archive_path",
     "is_runtime_path",
     "normalize_runtime_path",
     "normalize_artifact_path",
@@ -122,4 +140,5 @@ __all__ = [
     "workdir_scope_from_runtime_path",
     "workspace_scope_from_runtime_path",
     "workdir_runtime_paths",
+    "workdir_tool_media_dir",
 ]

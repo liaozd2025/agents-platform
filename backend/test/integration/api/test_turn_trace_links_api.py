@@ -6,13 +6,12 @@ import pytest
 import pytest_asyncio
 from sqlalchemy import select, update
 
-from test.integration.api.test_agent_feedback_api import create_feedback_session
+from test.integration.api.test_agent_feedback_api import create_feedback_session, dashboard_reader
 from test.integration.api.test_agent_feedback_api import feedback_agent as feedback_agent
 from test.live_api_cleanup import delete_test_session_resources
 from yuxi.modules.agents.models.runs import AgentRun
 from yuxi.modules.agents.models.sessions import Session
 from yuxi.modules.agents.models.turns import AgentTurn
-from yuxi.modules.identity.models import User
 from yuxi.modules.workspace.models import Project
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.integration, pytest.mark.self_managed_resources]
@@ -44,19 +43,20 @@ async def trace_targets(test_client, postgres_sessions, feedback_agent, standard
 async def test_feedback_trace_is_platform_jwt_only_and_preserves_personal_thread_access(
     test_client, admin_headers, standard_user, postgres_sessions, trace_targets, api_key_factory
 ):
-    """跨用户只开放反馈观测，普通用户、admin、Key 和删除目标均被拒绝。"""
+    """跨用户只开放反馈观测，未授权用户、Key 和删除目标均被拒绝。"""
     target = await trace_targets(standard_user["headers"])
     base = f"/api/agent/threads/{target['thread_id']}/turns/{target['turn_id']}"
     saved = await test_client.put(f"{base}/feedback", headers=standard_user["headers"], json={"run_id": target["run_id"], "rating": "like"})
     assert saved.status_code == 200, saved.text
     path = f"/api/system/agent-feedback/{saved.json()['id']}/langfuse"
-    for role in ("user", "admin"):
-        async with postgres_sessions() as db:
-            await db.execute(update(User).where(User.uid == standard_user["user"]["uid"]).values(role=role))
-            await db.commit()
-        for endpoint in (path, f"{base}/langfuse"):
-            denied = await test_client.get(endpoint, headers=standard_user["headers"])
-            assert denied.status_code == 403, denied.text
+    for endpoint in (path, f"{base}/langfuse"):
+        denied = await test_client.get(endpoint, headers=standard_user["headers"])
+        assert denied.status_code == 403, denied.text
+    async with dashboard_reader(postgres_sessions, standard_user["user"]["id"]):
+        allowed = await test_client.get(path, headers=standard_user["headers"])
+        assert allowed.status_code == 200 and allowed.json()["turn_id"] == target["turn_id"]
+        assert (await test_client.get(f"{base}/langfuse", headers=standard_user["headers"])).status_code == 403
+    assert (await test_client.get(path, headers=standard_user["headers"])).status_code == 403
     for level in ("agents", "full"):
         issued = await api_key_factory(
             {
@@ -84,14 +84,10 @@ async def test_feedback_trace_is_platform_jwt_only_and_preserves_personal_thread
 
 
 async def test_turn_trace_navigation_uses_exact_turn_and_audits_keep_run_binding(
-    test_client, standard_user, postgres_sessions, trace_targets, feedback_agent
+    test_client, admin_headers, postgres_sessions, trace_targets, feedback_agent
 ):
     """同轮恢复段共享 Trace，邻轮 Trace 不补缺失值，审计返回真实 Turn。"""
     sessions = postgres_sessions
-    async with sessions() as db:
-        await db.execute(update(User).where(User.uid == standard_user["user"]["uid"]).values(role="superadmin"))
-        await db.commit()
-    admin_headers = standard_user["headers"]
     target = await trace_targets(admin_headers)
     base = f"/api/agent/threads/{target['thread_id']}/turns/{target['turn_id']}"
     saved = await test_client.put(f"{base}/feedback", json={"run_id": target["run_id"], "rating": "like"}, headers=admin_headers)

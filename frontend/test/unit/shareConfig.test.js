@@ -24,6 +24,6 @@ test('部门树展开时选择浮层由组件状态保持打开', () => {
   // Dropdown 受控后，树节点点击只更新展开状态，不会被组件内部的 overlay click 自动关闭。
   assert.match(
     source,
-    /v-model:open="selectionDropdownOpen\[scope\.key\]\[option\.value\]"/
+    /:open="[^"]*selectionDropdownOpen\[scope\.key\]\.department"/
   )
 })

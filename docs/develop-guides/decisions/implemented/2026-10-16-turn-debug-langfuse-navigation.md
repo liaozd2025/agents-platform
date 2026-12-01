@@ -14,7 +14,7 @@ Langfuse 使用 Turn 级 Trace，调试面板却按 Run 分组和发起跳转，
 
 审计服务投影 Run 的真实 Turn 归属，并批量读取所属 Turn 的持久状态和起止时间。前端按 Turn 展示记录，保留 Run 明细及各段执行时间，不从邻近消息或 Run 推测归属。时间概览继续按 Run 执行窗口累计，选择与筛选归入所属 Turn。
 
-Web 专用跳转接口由 agents 的 trace_links service 授权并读取 Turn 的持久 Trace。调试入口检查自身会话与 Turn，反馈入口按反馈记录关联原 Turn，允许平台超级管理员跨用户复盘。两个入口只接受超级管理员产品 JWT，拒绝 API Key；反馈查询排除已删除会话。返回 Turn 标识、Trace 标识与惰性解析的 URL，缺少 Trace 或配置时显式返回不可用。Langfuse 自身执行目标项目的访问控制。
+Web 专用跳转接口由 agents 的 trace_links service 授权并读取 Turn 的持久 Trace。自身会话调试入口核对超级管理员身份、会话与 Turn。集中反馈列表、智能体筛选项和反馈 Trace 共用 `dashboard:view` 授权，按反馈记录关联原 Turn。两条路径均要求产品 JWT，反馈查询排除已删除会话。返回 Turn 标识、Trace 标识与惰性解析的 URL，缺少 Trace 或配置时显式返回不可用。Langfuse 自身执行目标项目的访问控制。
 
 ## 替代方案
 
@@ -28,7 +28,7 @@ Web 专用跳转接口由 agents 的 trace_links service 授权并读取 Turn �
 |---|---|---|---|---|---|
 | 同 Turn 多 Run 合组，零消息轮次可见 | 丢失恢复段或无消息 Run | messageDebug model、审计 service | 前端相关 unit 28 项、真实 HTTP 审计、浅深色及 1024px 浏览器 DOM | 同 Turn 有消息段与零消息失败段混合，选中后者窗口仍保留轮次 | Passed |
 | 两入口定位同一 Turn Trace | 从相邻轮次借用 Trace | trace_links service、Turn repository | 自管 HTTP integration 2 项、前端交互 unit | 当前 Turn 无 Trace 且邻轮有 Trace | Passed |
-| 反馈跨用户复盘只对产品超级管理员开放 | 普通用户、admin、API Key 越权或已删除会话可见 | Web dependency、feedback repository | 真实 HTTP 身份矩阵、内部替代调用 unit | 普通身份、两类 Key、已删除反馈和跨用户个人会话拒绝 | Passed |
+| 反馈跨用户复盘要求产品 JWT 和看板权限 | 缺少看板权限、API Key 越权或已删除会话可见 | Web dependency、feedback repository | 真实 HTTP 身份矩阵、内部替代调用 unit | 普通身份、两类 Key、已删除反馈和跨用户个人会话拒绝 | Passed |
 
 直接命令为 `cd frontend && node --test test/unit/messageDebug.test.js test/unit/turnTraceNavigation.test.js`、`docker compose exec api uv run --group test pytest test/integration/api/test_turn_trace_links_api.py` 以及 `docker compose exec api uv run --group test pytest test/unit/services/test_trace_links.py test/unit/services/test_session_message_audits.py`。前端 lint、build、文档 build 与 Ruff 通过；后端全量 unit 通过 2703 项并跳过 62 项，新增身份边界 unit 单独通过。独立 Reviewer 复核后无阻断项。
 

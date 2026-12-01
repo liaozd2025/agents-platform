@@ -22,7 +22,9 @@ def chunk_markdown(filename: str, markdown_content: str, parser_config: dict[str
     parser_config = parser_config or {}
     markdown_content = SourceText(markdown_content or "")
 
-    delimiter = unescape_delimiter(str(parser_config.get("delimiter", "\n") or "\n"))
+    # 只有反引号声明的自定义切分配置需要透传；普通值对按行取段的 laws 是切分配置，
+    # 不是连接符，透传会把行间换行改写掉。
+    delimiter = nlp.custom_delimiter_config(unescape_delimiter(str(parser_config.get("delimiter", "") or "")))
     chunk_token_num = int(parser_config.get("chunk_token_num", 512) or 512)
     overlapped_percent = int(parser_config.get("overlapped_percent", 0) or 0)
 
@@ -36,17 +38,16 @@ def chunk_markdown(filename: str, markdown_content: str, parser_config: dict[str
         return []
 
     nlp.remove_contents_table(sections, eng=nlp.is_english(sections))
-    typed_sections = [(s, "") for s in sections]
 
-    bull = nlp.bullets_category([s for s, _ in typed_sections])
+    bull = nlp.bullets_category(sections)
     if bull == nlp.MARKDOWN_BULLET_GROUP_INDEX:
         # 归一化后仍命中 markdown 组时，回退到中文法规层级组，避免退化成“按章大块”。
         bull = 0
 
-    merged = nlp.tree_merge(bull, typed_sections, depth=3)
+    merged = nlp.tree_merge(bull, sections, depth=3)
     if not merged:
         merged = nlp.naive_merge(
-            typed_sections,
+            sections,
             chunk_token_num=chunk_token_num,
             delimiter=delimiter,
             overlapped_percent=overlapped_percent,
@@ -141,7 +142,7 @@ def _docx_heading_tree(markdown_content: str) -> list[str]:
     return [element for element in root.get_tree() if element]
 
 
-def _ensure_chunk_token_limit(chunks: list[str], chunk_token_num: int, delimiter: str, overlapped_percent: int) -> list[str]:
+def _ensure_chunk_token_limit(chunks: list[str], chunk_token_num: int, delimiter: str | None, overlapped_percent: int) -> list[str]:
     """
     对输出 chunk 做 token 上限保护：
     1) 先尝试按行用 naive_merge 再切一次；
@@ -159,7 +160,7 @@ def _ensure_chunk_token_limit(chunks: list[str], chunk_token_num: int, delimiter
             continue
 
         refined = nlp.naive_merge(
-            [(_line, "") for _line in _iter_lines(chunk)],
+            _iter_lines(chunk),
             chunk_token_num=max_tokens,
             delimiter=delimiter,
             overlapped_percent=overlapped_percent,
@@ -177,7 +178,7 @@ def _ensure_chunk_token_limit(chunks: list[str], chunk_token_num: int, delimiter
                 ends = [match.end() for match in re.finditer(r"(?<=[。！？；;!?])", cleaned)] + [len(cleaned)]
                 sentences = [cleaned[start:end] for start, end in zip([0, *ends], ends)]
                 sentence_refined = nlp.naive_merge(
-                    [(sentence, "") for sentence in sentences if sentence.strip()],
+                    [sentence for sentence in sentences if sentence.strip()],
                     chunk_token_num=max_tokens,
                     delimiter=delimiter,
                     overlapped_percent=overlapped_percent,

@@ -3,7 +3,7 @@
     <!-- 头部区域 -->
     <div class="settings-header">
       <div class="settings-header-copy">
-        <div class="settings-section-title">API Key 管理</div>
+        <h2 class="settings-section-title">API Key 管理</h2>
         <p class="settings-section-description">
           用于外部系统调用 Agent 对话或知识库查询接口。密钥仅显示一次，请妥善保管。
         </p>
@@ -12,7 +12,8 @@
         <a-button
           @click="handleRefresh"
           :loading="refreshing"
-          title="刷新"
+          title="刷新 API Key 列表"
+          aria-label="刷新 API Key 列表"
           class="yuxi-refresh-button lucide-icon-btn"
         >
           <template #icon><RefreshCw :size="16" :class="{ 'yuxi-rotate': refreshing }" /></template>
@@ -47,7 +48,6 @@
                     <span class="settings-table-name" :title="record.name">{{ record.name }}</span>
                   </div>
                 </template>
-                <template v-if="column.key === 'owner'"><span>{{ record.user_id === userStore.userId ? '当前用户' : record.user_id }}</span></template>
                 <template v-if="column.key === 'prefix'">
                   <code class="code-badge">{{ record.key_prefix }}****</code>
                 </template>
@@ -267,9 +267,8 @@ import { computed, ref, reactive, onMounted } from 'vue'
 import { message } from 'ant-design-vue'
 import { Plus, RefreshCw, Trash2, Copy, Pencil } from '@lucide/vue'
 import { Key as KeyIcon } from '@lucide/vue'
-import { useUserStore } from '@/modules/identity'
-const userStore = useUserStore()
-import { apikeyApi } from '@/apis/apikey_api.js'
+import { apikeyApi } from '@/apis/apikey_api'
+import { copyTextToClipboard } from '@/shared/lib/clipboard'
 
 const loading = ref(false)
 const refreshing = ref(false)
@@ -287,7 +286,6 @@ const createRequestId = ref('')
 const CREATE_REQUEST_STORAGE_KEY = 'yuxi_pending_api_key_request_id'
 
 const columns = [
-  { title: '归属用户', dataIndex: 'user_id', key: 'owner', width: '18%' },
   { title: '名称', dataIndex: 'name', key: 'name', width: 180 },
   { title: '前缀', dataIndex: 'key_prefix', key: 'prefix', width: 140 },
   { title: '权限', dataIndex: 'access_level', key: 'access', width: 130 },
@@ -473,7 +471,7 @@ const handleEdit = async () => {
 
 const copySecret = async () => {
   try {
-    await navigator.clipboard.writeText(createdSecret.value)
+    await copyTextToClipboard(createdSecret.value)
     message.success('已复制到剪贴板')
   } catch {
     message.error('复制失败')

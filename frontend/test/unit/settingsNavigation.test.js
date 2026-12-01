@@ -13,6 +13,7 @@ test('所有设置菜单都有独立路由', () => {
       ['account', '/settings/account'],
       ['agentEnv', '/settings/agent-env'],
       ['base', '/settings/base'],
+      ['security', '/settings/security'],
       ['user', '/settings/user'],
       ['department', '/settings/department'],
       ['role', '/settings/role'],
@@ -41,7 +42,7 @@ test('设置导航按权限分组并支持搜索', () => {
     fullPermissionGroups.map((group) => [group.label, group.items.map((item) => item.id)]),
     [
       ['个人', ['account', 'agentEnv']],
-      ['系统', ['base', 'user', 'department', 'role']],
+      ['系统', ['base', 'security', 'user', 'department', 'role']],
       ['平台能力', ['apiKeys', 'ocr']]
     ]
   )
@@ -71,7 +72,7 @@ test('设置导航按权限分组并支持搜索', () => {
     managementGroups.map((group) => [group.label, group.items.map((item) => item.id)]),
     [
       ['个人', ['account', 'agentEnv']],
-      ['系统', ['base', 'user', 'role']],
+      ['系统', ['base', 'security', 'user', 'role']],
       ['平台能力', ['apiKeys', 'ocr']]
     ]
   )
@@ -165,7 +166,7 @@ test('平台设置入口只依赖对应功能权限', () => {
     groups.map((group) => [group.label, group.items.map((item) => item.id)]),
     [
       ['个人', ['account', 'agentEnv']],
-      ['系统', ['base']],
+      ['系统', ['base', 'security']],
       ['平台能力', ['apiKeys', 'ocr']]
     ]
   )

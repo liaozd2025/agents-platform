@@ -121,7 +121,7 @@ test('侧边栏同时展示项目和最近分组，最近只展示其他对话',
     /<section\s+v-if="projectsLoading \|\| projectsError \|\| projectGroups\.length"\s+class="history-group project-history-group"/
   )
   assert.ok(recentSectionStart >= 0)
-  assert.match(recentSection, /v-if="projectsLoading"[^>]*>正在加载对话/)
+  assert.match(recentSection, /v-if="recentLoading"[^>]*>正在加载对话/)
   assert.match(recentSection, /v-else-if="projectsError"[^>]*>项目加载失败，暂时无法分类对话/)
   assert.match(recentSection, /v-for="chat in section\.sessions"/)
 })
@@ -208,7 +208,7 @@ test('项目提供带项目上下文的新建入口', () => {
   )
   const agentViewSource = readFileSync(new URL('../../src/pages/AgentView.vue', import.meta.url), 'utf8')
   const chatSource = readFileSync(
-    new URL('../../src/modules/session/ui/SessionWorkspace.vue', import.meta.url),
+    new URL('../../src/modules/session/ui/SessionThreadView.vue', import.meta.url),
     'utf8'
   )
 
@@ -216,15 +216,6 @@ test('项目提供带项目上下文的新建入口', () => {
   assert.match(navigationSource, /class="project-status project-status-ready"/)
   assert.match(navigationSource, /@click\.stop="\$emit\('create-project-chat', group\.project\.id\)"/)
   assert.match(layoutSource, /query: \{ project_id: projectId \}/)
-  const createProjectChatHandler = layoutSource.slice(
-    layoutSource.indexOf('const handleCreateProjectChat'),
-    layoutSource.indexOf('const searchWorkspace')
-  )
-  assert.match(createProjectChatHandler, /const handleCreateProjectChat = async/)
-  assert.ok(
-    createProjectChatHandler.indexOf('await router.push') <
-      createProjectChatHandler.indexOf('setCurrentThreadId(null)')
-  )
   assert.match(agentViewSource, /:initial-project-id="draftProjectId"/)
   assert.match(chatSource, /if \(!threadId\) selectedProjectId\.value = initialProjectId \|\| AUTO_PROJECT_ID/)
   assert.match(

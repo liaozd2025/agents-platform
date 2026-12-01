@@ -1,4 +1,4 @@
-import { apiDelete, apiGet, apiPost, apiPut } from './base'
+import { apiPost, apiPut, apiDelete, apiGet } from './base'
 
 /**
  * MCP 服务器管理 API 模块
@@ -12,11 +12,11 @@ const BASE_URL = '/api/system/mcp-servers'
 // =============================================================================
 
 /**
- * 获取所有 MCP 服务器配置
+ * 获取 MCP 服务器配置，可限定为允许直接选择的连接器。
  * @returns {Promise} - 服务器列表
  */
-export const getMcpServers = async () => {
-  return apiGet(BASE_URL)
+export const getMcpServers = async ({ directOnly = false } = {}) => {
+  return apiGet(directOnly ? `${BASE_URL}?direct_only=true` : BASE_URL)
 }
 
 /**
@@ -115,6 +115,8 @@ export const toggleMcpServerTool = async (serverName, toolName) => {
 }
 
 export const mcpApi = {
+  saveCredentials: (slug, secret, configRevision) => apiPut(`${BASE_URL}/${encodeURIComponent(slug)}/connection`, { secret, config_revision: configRevision }),
+  testConnection: (slug) => apiPost(`${BASE_URL}/${encodeURIComponent(slug)}/test`, {}),
   connect: (slug) => apiPost(`${BASE_URL}/${encodeURIComponent(slug)}/connection`, {}),
   disconnect: (slug) => apiDelete(`${BASE_URL}/${encodeURIComponent(slug)}/connection`),
   complete: (result) => apiPost(`${BASE_URL}/oauth/complete`, { result }),

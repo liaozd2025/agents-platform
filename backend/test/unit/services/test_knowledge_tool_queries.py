@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from types import MethodType, SimpleNamespace
 
 import pytest
@@ -10,6 +11,7 @@ from yuxi.modules.knowledge.base import KnowledgeExecutor
 from yuxi.modules.knowledge.manager import KnowledgeBaseManager
 from yuxi.modules.knowledge.read_models import KnowledgeBaseDetail
 from yuxi.modules.knowledge.services import documents, tools
+from yuxi.modules.knowledge.services import documents as knowledge_documents
 
 
 async def _call_tool(tool, *, visible_kbs=None, **kwargs):
@@ -63,11 +65,8 @@ def _patch_retrievers(monkeypatch, *, kb_type: str = "milvus", retriever=None):
             kb_type != "dify",
         )
 
-    manager = SimpleNamespace(
-        find_file_content=_not_configured,
-        open_file_content=_not_configured,
-        get_knowledge_base_document_support=_fake_get_database_document_support,
-    )
+    manager = SimpleNamespace()
+    monkeypatch.setattr(documents, "get_knowledge_base_document_support", _fake_get_database_document_support)
 
     async def _retrieve(kb_id: str, query: str, **options):
         if kb_id != "db-1":
@@ -83,23 +82,150 @@ def _patch_retrievers(monkeypatch, *, kb_type: str = "milvus", retriever=None):
 
         async def _open(kb_id, file_id, *, config, offset, limit):
             """复用当前测试装配的窗口读取。"""
-            return await manager.open_file_content(kb_id, file_id, offset=offset, limit=limit)
+            return await knowledge_documents.open_file_content(kb_id, file_id, offset=offset, limit=limit)
 
         return SimpleNamespace(supports_document_read=kb_type != "dify", open_document=_open)
 
+    async def get_kb_record(_repo, kb_id):
+        """为真实文档能力边界提供持久类型。"""
+        info, _supported = await _fake_get_database_document_support(kb_id)
+        return info
+
+    monkeypatch.setattr("yuxi.modules.knowledge.repositories.bases.KnowledgeBaseRepository.get_by_kb_id", get_kb_record)
     manager.get_kb_config = _get_config
-    manager._get_or_create_kb_instance = _get_executor
+    manager.get_executor_for_type = _get_executor
     manager.retrieve = _retrieve
     # 复用真实 manager 的文档操作方法，使其内部走上面的 mock。
-    for name in (
-        "open_document",
-        "find_in_document",
-        "_require_kb_supports_documents",
-        "knowledge_base_type_supports_documents",
-    ):
-        setattr(manager, name, MethodType(getattr(KnowledgeBaseManager, name), manager))
+    manager.open_document = MethodType(KnowledgeBaseManager.open_document, manager)
     monkeypatch.setattr(tools, "knowledge_base", manager)
     return manager
+
+
+@pytest.mark.asyncio
+async def test_query_kb_multiple_ids_preserves_sources_and_order(monkeypatch):
+    """两个库必须并行启动，完成顺序不改变来源和结果顺序。"""
+    requested = []
+    completed = []
+    second_finished = asyncio.Event()
+
+    async def retrieve(kb_id, query, **options):
+        """为两个库提供同名文件与不同分数的独立结果。"""
+        requested.append(kb_id)
+        assert query == "auth" and options == {"file_name": "guide"}
+        if kb_id == "db-1":
+            await second_finished.wait()
+        else:
+            second_finished.set()
+        completed.append(kb_id)
+        return KnowledgeExecutor.build_search_output(
+            kb_id,
+            [{"content": f"{kb_id} guide", "file_id": "same-file", "score": 0.1 if kb_id == "db-1" else 0.9}],
+        )
+
+    monkeypatch.setattr(tools.knowledge_base, "retrieve", retrieve)
+    result = await asyncio.wait_for(
+        tools.query_kb(
+            [" db-1 ", "db-2", "db-1"],
+            "auth",
+            [{"kb_id": "db-1"}, {"kb_id": "db-2"}],
+            file_name="guide",
+        ),
+        timeout=2,
+    )
+    assert requested == ["db-1", "db-2"]
+    assert completed == ["db-2", "db-1"]
+    assert result == {
+        "kb_ids": ["db-1", "db-2"],
+        "results": [
+            {
+                "id": "same-file:1",
+                "kb_id": "db-1",
+                "file_id": "same-file",
+                "content": "db-1 guide",
+                "metadata": {"score": 0.1, "source_ref": {"source_type": "knowledge_base", "title": "", "kb_id": "db-1", "kb_name": ""}},
+            },
+            {
+                "id": "same-file:1",
+                "kb_id": "db-2",
+                "file_id": "same-file",
+                "content": "db-2 guide",
+                "metadata": {"score": 0.9, "source_ref": {"source_type": "knowledge_base", "title": "", "kb_id": "db-2", "kb_name": ""}},
+            },
+        ],
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kb_ids", [[], ["db-1", ""], ["db-1", "   "], ["db-1", "private"]])
+async def test_query_kb_validates_all_ids_before_retrieval(monkeypatch, kb_ids):
+    """空目标和混入不可见库时整次拒绝，不先执行部分检索。"""
+
+    async def unexpected_retrieve(*args, **kwargs):
+        """权限或输入拒绝必须先于检索。"""
+        pytest.fail("invalid targets reached retrieval")
+
+    monkeypatch.setattr(tools.knowledge_base, "retrieve", unexpected_retrieve)
+    with pytest.raises(tools.KnowledgeToolError) as error:
+        await tools.query_kb(kb_ids, "auth", [{"kb_id": "db-1"}])
+    assert error.value.not_found is bool(kb_ids)
+
+
+@pytest.mark.asyncio
+async def test_query_kb_array_with_one_empty_kb_returns_empty_results(monkeypatch):
+    """数组形式的空命中仍保留查询范围。"""
+
+    async def retrieve(kb_id, query, **options):
+        """提供已成功执行但无命中的库。"""
+        return {"kb_id": kb_id, "results": []}
+
+    monkeypatch.setattr(tools.knowledge_base, "retrieve", retrieve)
+    assert await tools.query_kb(["db-1"], "auth", [{"kb_id": "db-1"}]) == {"kb_ids": ["db-1"], "results": []}
+
+
+@pytest.mark.asyncio
+async def test_cancelled_multi_kb_query_cleans_up_all_retrievals(monkeypatch):
+    """取消工具调用时，全部已启动的检索都执行收尾。"""
+    started = []
+    settled = []
+    all_started = asyncio.Event()
+    blocked = asyncio.Event()
+
+    async def retrieve(kb_id, query, **options):
+        """提供停在 IO 等待中的两个独立检索。"""
+        started.append(kb_id)
+        if len(started) == 2:
+            all_started.set()
+        try:
+            await blocked.wait()
+        finally:
+            settled.append(kb_id)
+
+    monkeypatch.setattr(tools.knowledge_base, "retrieve", retrieve)
+    task = asyncio.create_task(tools.query_kb(["db-1", "db-2"], "auth", [{"kb_id": "db-1"}, {"kb_id": "db-2"}]))
+    try:
+        await asyncio.wait_for(all_started.wait(), timeout=2)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, timeout=2)
+        assert sorted(settled) == ["db-1", "db-2"]
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_query_kb_does_not_hide_failed_kb(monkeypatch):
+    """后续库失败时不能返回前面库的部分成功。"""
+
+    async def retrieve(kb_id, query, **options):
+        """恢复第二个目标不可用的失败场景。"""
+        if kb_id == "db-2":
+            raise RuntimeError("retrieval unavailable")
+        return {"kb_id": kb_id, "results": [{"content": "first result"}]}
+
+    monkeypatch.setattr(tools.knowledge_base, "retrieve", retrieve)
+    with pytest.raises(RuntimeError, match="retrieval unavailable"):
+        await tools.query_kb(["db-1", "db-2"], "auth", [{"kb_id": "db-1"}, {"kb_id": "db-2"}])
 
 
 @pytest.mark.asyncio
@@ -220,39 +346,18 @@ async def test_query_kb_maps_full_doc_id_and_chunk_metadata(monkeypatch) -> None
 async def test_find_kb_document_returns_context_windows(monkeypatch) -> None:
     _patch_retrievers(monkeypatch)
 
-    async def _fake_find_file_content(
-        kb_id: str,
-        file_id: str,
-        patterns: list[str],
-        *,
-        use_regex: bool = False,
-        case_sensitive: bool = False,
-        max_windows: int = 5,
-        window_size: int = 80,
-    ):
-        assert kb_id == "db-1"
-        assert file_id == "file-1"
-        assert patterns == ["token"]
-        assert use_regex is False
-        assert case_sensitive is False
-        assert max_windows == 5
-        assert window_size == 80
-        return {
-            "title": "token-guide.md",
-            "semantic": False,
-            "match_mode": "keyword",
-            "total_matches": 2,
-            "windows": [
-                {
-                    "start_line": 1,
-                    "end_line": 3,
-                    "matched_lines": [2],
-                    "content": "     1\tintro\n     2\ttoken value\n     3\toutro",
-                }
-            ],
-        }
+    async def load_file_meta(kb_id, file_id):
+        """提供原始文件事实，查找与窗口组装由真实用例执行。"""
+        assert (kb_id, file_id) == ("db-1", "file-1")
+        return {"markdown_file": "fixture.md", "filename": "token-guide.md"}
 
-    monkeypatch.setattr(tools.knowledge_base, "find_file_content", _fake_find_file_content)
+    async def read_markdown(path):
+        """在存储读取边界提供固定原文。"""
+        assert path == "fixture.md"
+        return "intro\ntoken value\noutro"
+
+    monkeypatch.setattr(documents, "load_file_meta", load_file_meta)
+    monkeypatch.setattr(documents, "read_markdown_from_minio", read_markdown)
 
     result = await _call_tool(
         tools.find_kb_document,
@@ -267,7 +372,7 @@ async def test_find_kb_document_returns_context_windows(monkeypatch) -> None:
         "file_id": "file-1",
         "semantic": False,
         "match_mode": "keyword",
-        "total_matches": 2,
+        "total_matches": 1,
         "windows": [
             {
                 "start_line": 1,

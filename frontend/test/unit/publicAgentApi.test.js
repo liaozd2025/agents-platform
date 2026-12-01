@@ -3,7 +3,7 @@ import test from 'node:test'
 import { createPinia, setActivePinia } from 'pinia'
 import { createTestServer } from '../helpers/createTestServer.js'
 
-test('产品创建、消息、等待恢复和队列控制仅使用 Public Thread', async () => {
+test('Web 空对话走产品入口，消息、等待恢复与队列控制沿用 Public Thread', async () => {
   const saved = new Map()
   globalThis.localStorage = {
     getItem: (key) => saved.get(key) ?? null,
@@ -13,7 +13,7 @@ test('产品创建、消息、等待恢复和队列控制仅使用 Public Thread
   const calls = []
   globalThis.fetch = async (url, options) => {
     calls.push({ url: String(url), options })
-    const body = String(url).endsWith('/sessions')
+    const body = url === '/api/agent/threads'
       ? {
           object: 'agent.session', id: 'thread-1', status: 'idle', agent: { id: 'agent-1', model: null },
           yuxi: { title: '新对话', project_id: 'project-1', archived: false,
@@ -44,7 +44,7 @@ test('产品创建、消息、等待恢复和队列控制仅使用 Public Thread
     assert.equal(thread.object, 'agent.session')
     assert.equal(thread.status, 'idle')
     assert.ok(!('thread_id' in thread.yuxi))
-    assert.equal(calls[0].url, '/api/v1/agents/sessions')
+    assert.equal(calls[0].url, '/api/agent/threads')
     assert.equal(calls[0].options.headers['Idempotency-Key'], 'create-key')
     assert.equal(JSON.parse(calls[0].options.body).agent_id, 'agent-1')
     assert.deepEqual(JSON.parse(calls[0].options.body).agent, { model: 'available:model' })
@@ -54,6 +54,7 @@ test('产品创建、消息、等待恢复和队列控制仅使用 Public Thread
       query: '继续',
       image_content: ['data:image/png;base64,iVBORw0KGgo='],
       mode: 'follow_up',
+      mcps: ['connector'],
       attachment_file_ids: ['file-1']
     })
     assert.equal(calls[1].url, '/api/v1/agents/sessions/thread-1/events')
@@ -62,18 +63,20 @@ test('产品创建、消息、等待恢复和队列控制仅使用 Public Thread
     assert.equal(message.type, 'agent.session.input.message')
     assert.equal(message.yuxi.mode, 'follow_up')
     assert.deepEqual(message.yuxi.attachment_file_ids, ['file-1'])
+    assert.deepEqual(message.yuxi.mcps, ['connector'])
     assert.equal('yuxi' in message.input[0], false)
     assert.equal(message.input[0].content[1].image_url, 'data:image/png;base64,iVBORw0KGgo=')
 
     await agentApi.sendThreadMessage('thread-1', {
       idempotency_key: 'steer-key', query: '改成英文',
       mode: 'steer', turn_id: 'turn-1',
-      image_content: ['data:image/png;base64,iVBORw0KGgo='], attachment_file_ids: ['file-2']
+      image_content: ['data:image/png;base64,iVBORw0KGgo='], attachment_file_ids: ['file-2'], mcps: ['steer-connector']
     })
     assert.equal(JSON.parse(calls[2].options.body).events[0].yuxi.mode, 'steer')
     assert.ok(!('turn_id' in JSON.parse(calls[2].options.body).events[0].yuxi))
     assert.equal(JSON.parse(calls[2].options.body).events[0].input[0].content[1].type, 'input_image')
     assert.deepEqual(JSON.parse(calls[2].options.body).events[0].yuxi.attachment_file_ids, ['file-2'])
+    assert.deepEqual(JSON.parse(calls[2].options.body).events[0].yuxi.mcps, ['steer-connector'])
 
     await agentApi.resumeThreadTurn('thread-1', {
       turn_id: 'turn-1', waitpoint_id: 'wait-1',

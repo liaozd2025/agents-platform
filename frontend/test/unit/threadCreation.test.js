@@ -6,31 +6,38 @@ import { mountSessionWorkspace } from '../helpers/sessionWorkspace.js'
 import { createThreadForContext } from '../../src/modules/session/model/threadCreation.js'
 
 test('首次发送在创建 Thread 前冻结附件、图片和配置，后来草稿不能并入旧提交', async (t) => {
-  let resolveCreation, submitted, creationOptions
+  let submitted
+  const creation = Promise.withResolvers()
+  const request = Promise.withResolvers()
   const h = await mountSessionWorkspace(t, undefined, { send: async (threadId, draft) => { submitted = { threadId, draft } } })
   h.agentStore.agents = [{ agent_id: 'agent', can_run: true }]
   h.agentStore.selectedAgentId = 'agent'
   t.mock.method(h.agentStore, 'fetchAgentDetail', async () => ({ can_run: true }))
-  t.mock.method(h.state.chatThreadsStore, 'createThread', (_agent, _title, _metadata, options) => {
-    creationOptions = options
-    return new Promise(resolve => { resolveCreation = resolve })
+  const fetch = globalThis.fetch
+  t.mock.method(globalThis, 'fetch', (path, options) => {
+    if (path !== '/api/agent/threads' || options?.method !== 'POST') return fetch(path, options)
+    request.resolve(JSON.parse(options.body))
+    return creation.promise
   })
-  h.state.userInput.value = '原始输入'
+  const firstText = 'Draft quarterly report'
+  h.state.userInput.value = firstText
   h.state.draftFilesByThread.value.__draft__ = [{ id: 'original-file' }]
   h.state.selectedModelByThread.__draft__ = 'original:model'
   h.state.savedToolApprovalMode.value = 'default'
   const images = [{ imageUrl: 'original-image' }]
   const sending = h.state.handleSendMessage({ images })
   assert.equal(h.state.userInput.value, '', '移到底部前清空冻结文本，避免多行编辑器二次收缩')
-  await Promise.resolve()
+  assert.deepEqual(await request.promise, {
+    agent_id: 'agent', title: null, tool_approval_mode: 'default', workdir_naming_text: firstText
+  })
   h.state.draftFilesByThread.value.__draft__.push({ id: 'next-draft-file' })
   images.push({ imageUrl: 'next-draft-image' })
   h.state.selectedModelByThread.__draft__ = 'next:model'
   h.state.savedToolApprovalMode.value = 'always_trust'
-  resolveCreation({ id: 'created-thread', agent: { id: 'agent' }, yuxi: {} })
+  creation.resolve(Response.json({ id: 'created-thread', agent: { id: 'agent' }, yuxi: {} }, { status: 201 }))
   await sending
-  assert.equal(creationOptions.modelSpec, 'original:model')
   assert.equal(submitted.threadId, 'created-thread')
+  assert.equal(submitted.draft.text, firstText)
   assert.deepEqual(submitted.draft.attachments, [{ id: 'original-file' }])
   assert.deepEqual(submitted.draft.images, [{ imageUrl: 'original-image' }])
   assert.equal(submitted.draft.modelSpec, 'original:model')
@@ -99,15 +106,13 @@ for (const uploadTarget of ['__draft__', 'thread-a']) {
       return { id: 'same-session', agent: { id: 'agent' }, yuxi: {} }
     })
     h.state.savedToolApprovalMode.value = 'default'
-    h.state.selectedModelByThread.__draft__ = 'original:model'
-    await assert.rejects(h.state.createActiveThread(), /response lost/)
+    await assert.rejects(h.state.createActiveThread('Draft quarterly report'), /response lost/)
     h.state.savedToolApprovalMode.value = 'always_trust'
-    h.state.selectedModelByThread.__draft__ = 'changed:model'
-    assert.equal(await h.state.createActiveThread(), 'same-session')
+    assert.equal(await h.state.createActiveThread('Different draft'), 'same-session')
     assert.deepEqual(calls[1], calls[0])
+    assert.equal(calls[1][3].workdirNamingText, 'Draft quarterly report')
     assert.equal(calls[1][1], null)
     assert.equal(calls[1][2].tool_approval_mode, 'default')
-    assert.equal(calls[1][3].modelSpec, 'original:model')
     assert.equal(detail.mock.calls.at(-1).arguments[0], 'agent')
     assert.equal(h.state.sessionAgentStatus.value, 'ready')
     assert.equal(h.state.threadCreationRequest.value, null)
@@ -115,7 +120,7 @@ for (const uploadTarget of ['__draft__', 'thread-a']) {
   })
 }
 
-test('首次创建会话缺省请求审批，显式偏好仍由会话选择', async (t) => {
+test('首次创建会话提交平台默认审批模式', async (t) => {
   const h = await mountSessionWorkspace(t)
   h.agentStore.agents = [{ agent_id: 'agent', can_run: true, config_json: { context: { tool_approval_mode: 'default' } } }]
   h.agentStore.selectedAgentId = 'agent'
@@ -143,24 +148,51 @@ test('模型选择按当前选择、Session、智能体默认值响应式回退�
   const h = await mountSessionWorkspace(t, undefined, { threadId: 'thread' })
   h.state.selectedModelByThread.thread = 'selected:model'
   h.state.selectedModelByThread.__draft__ = 'draft:model'
-  h.state.currentThread.value = { id: 'thread', agent: { model: 'session:model' } }
+  h.runtime.getThreadState('thread').detail = { id: 'thread', agent: { model: 'session:model' } }
   h.state.configStore.config.default_model = 'agent:model'
   assert.equal(h.state.currentModelSpec.value, 'selected:model')
   delete h.state.selectedModelByThread.thread
   assert.equal(h.state.currentModelSpec.value, 'session:model')
-  h.state.currentThread.value = null
+  h.runtime.getThreadState('thread').detail = null
   assert.equal(h.state.currentModelSpec.value, 'agent:model')
-  h.state.currentThreadId.value = null
+  h.state.currentChatId.value = null
   assert.equal(h.state.currentModelSpec.value, 'draft:model')
 })
 
-test('预写 Thread 身份也须加载历史，已有历史的视图只恢复订阅', async (t) => {
+test('未选模型的首条消息沿用服务端创建的模型，避免把过期展示值写回会话', async (t) => {
+  const h = await mountSessionWorkspace(t)
+  h.agentStore.agents = [{ agent_id: 'agent', can_run: true }]
+  h.agentStore.selectedAgentId = 'agent'
+  h.state.configStore.config.default_model = 'stale:model'
+  t.mock.method(h.agentStore, 'fetchAgentDetail', async () => ({ can_run: true }))
+  t.mock.method(h.runtime, 'startInputMonitor', () => {})
+
+  const sessionPath = '/api/v1/agents/sessions'
+  const thread = { id: 'created-thread', agent: { id: 'agent', model: 'current:model' }, yuxi: {} }
+  const requests = new Map()
+  const fetch = globalThis.fetch
+  t.mock.method(globalThis, 'fetch', (url, options) => {
+    if ((!url.startsWith(sessionPath) && url !== '/api/agent/threads') || options?.method !== 'POST') return fetch(url, options)
+    requests.set(url, JSON.parse(options.body))
+    if (url.endsWith('/events')) return Promise.resolve(Response.json({ input_id: 'first-input' }, { status: 202 }))
+    return Promise.resolve(Response.json(thread))
+  })
+
+  assert.equal(h.state.currentModelSpec.value, 'stale:model')
+  assert.equal(await h.state.handleSendMessage({ text: '开始' }), true)
+  await h.state.chatThreadsStore.withThreadListUpdate(() => {})
+  const options = requests.get(`${sessionPath}/${thread.id}/events`).events[0].yuxi
+  assert.equal(Object.hasOwn(options, 'model'), false, '展示用的旧默认值不能覆盖本次输入')
+  assert.equal(requests.has(`${sessionPath}/${thread.id}`), false, '未选模型时不应写回会话')
+})
+
+test('预写 Thread 身份与已有历史都委派阅读器就绪，页面不重建读取流程', async (t) => {
   for (const historyLoaded of [false, true]) {
     await t.test(historyLoaded ? '历史已加载' : '历史未加载', async (subtest) => {
-      const actions = []
-      const h = await mountSessionWorkspace(subtest, async ({ threadId }) => { actions.push(threadId) }, {
+      const reads = []
+      const h = await mountSessionWorkspace(subtest, () => assert.fail('页面不能直接读取历史'), {
         threadId: 'thread', runtime: {
-          resumeActiveRunForThread: async () => actions.push('resume'),
+          resumeActiveRunForThread: () => assert.fail('页面不能直接恢复读取订阅'),
           resumeQueuedInputs: async () => {}
         }
       })
@@ -168,9 +200,9 @@ test('预写 Thread 身份也须加载历史，已有历史的视图只恢复订
       h.runtime.getThreadState('thread').historyLoaded = historyLoaded
       subtest.mock.method(h.agentStore, 'fetchAgentDetail', async () => ({ can_run: historyLoaded }))
       subtest.mock.method(h.state.chatThreadsStore, 'markThreadViewed', () => {})
-      subtest.mock.method(h.state.scrollController, 'scrollToBottomStaticForce', async () => {})
+      h.state.timelineRef.value = { refresh: async () => { reads.push(h.state.currentChatId.value); return true } }
       assert.equal(await h.state.selectThreadFromRoute('thread'), true)
-      assert.deepEqual(actions, [historyLoaded ? 'resume' : 'thread'])
+      assert.deepEqual(reads, ['thread'])
     })
   }
 })
@@ -179,7 +211,8 @@ test('附件上传固定打开时的目标，切换会话和再次打开分别�
   const h = await mountSessionWorkspace(t, undefined, { threadId: 'thread-a' })
   h.agentStore.selectedAgentId = 'agent'
   await h.state.handleAttachmentUpload()
-  h.state.currentThreadId.value = 'thread-b'
+  h.state.currentChatId.value = 'thread-b'
+  h.runtime.getThreadState('thread-b').detail = { id: 'thread-b', agent: { id: 'agent' }, yuxi: {} }
   await h.state.handleAttachmentUpload()
   h.state.handleTmpAttachmentsAdded([{ id: 'file-a' }])
   assert.deepEqual(h.state.draftFilesByThread.value, { 'thread-a': [{ id: 'file-a' }] })
@@ -191,23 +224,41 @@ test('附件上传固定打开时的目标，切换会话和再次打开分别�
 })
 
 for (const status of [403, 404, 503]) {
-  test(`打开历史对话时详情 ${status} 不阻断消息读取，也不恢复执行`, async (t) => {
+  test(`历史先选中，智能体详情 ${status} 只影响输入可用性`, async (t) => {
     const history = [], execution = []
-    const h = await mountSessionWorkspace(t, async ({ threadId }) => { history.push(threadId) }, {
+    const detail = Promise.withResolvers()
+    const h = await mountSessionWorkspace(t, () => assert.fail('工作区应通过阅读器读取历史'), {
       threadId: 'previous', runtime: {
         fetchAgentState: () => execution.push('state'),
         resumeActiveRunForThread: () => execution.push('resume'),
         resumeQueuedInputs: () => execution.push('queue')
       }
     })
-    h.state.chatThreadsStore.threads = [{ id: 'history', agent: { id: 'agent' }, yuxi: {} }]
+    h.runtime.getThreadState('history').detail = { id: 'history', agent: { id: 'agent' }, yuxi: {} }
     const toast = t.mock.method(message, 'error', () => {})
-    t.mock.method(h.agentStore, 'fetchAgentDetail', async () => { throw { status } })
+    t.mock.method(h.agentStore, 'fetchAgentDetail', () => detail.promise)
     t.mock.method(h.state.chatThreadsStore, 'markThreadViewed', () => {})
-    t.mock.method(h.state.scrollController, 'scrollToBottomStaticForce', async () => {})
-    assert.equal(await h.state.selectChat('history'), true)
+    let preparation
+    h.state.timelineRef.value = { refresh: async () => {
+      const threadId = h.state.currentChatId.value
+      history.push(threadId)
+      h.runtime.getThreadState(threadId).historyLoaded = true
+      preparation = h.state.initializeThreadInput({ threadId })
+      return true
+    } }
+    assert.equal(await h.state.selectThreadFromRoute('history'), true)
     assert.deepEqual(history, ['history'])
-    assert.equal(h.state.currentThreadId.value, 'history')
+    assert.equal(h.state.currentChatId.value, 'history')
+    assert.equal(h.state.isSessionLoading.value, false)
+    assert.equal(h.state.sessionAgentStatus.value, 'loading')
+    assert.equal(h.state.agentExecutionAvailable.value, false)
+
+    detail.reject(Object.assign(new Error('agent unavailable'), { status }))
+    await preparation
+
+    assert.equal(h.state.currentChatId.value, 'history')
+    assert.equal(h.state.isSessionLoading.value, false)
+    assert.equal(h.state.agentExecutionAvailable.value, false)
     assert.deepEqual(execution, [])
     assert.equal(toast.mock.callCount(), 0, '详情不可用不能重复提示错误')
     assert.equal(h.state.sessionAgentStatus.value, status === 503 ? 'error' : 'unavailable')
@@ -216,20 +267,21 @@ for (const status of [403, 404, 503]) {
 
 for (const status of [403, 404, 410, 503, undefined]) {
   test(`恢复未缓存线程遇到 ${status ?? '网络错误'}，只有确定失效才拒绝路由`, async (t) => {
-    let errors = 0
+    const reads = []
     const h = await mountSessionWorkspace(t)
-    t.mock.method(message, 'error', () => { errors++ })
+    t.mock.method(message, 'error', () => {})
     t.mock.method(h.agentApi, 'getPublicThread', async () => { throw { status } })
-    t.mock.method(h.state.chatThreadsStore, 'upsertThread', () => assert.fail('失败详情不能写入列表'))
+    h.state.timelineRef.value = { refresh: async () => { reads.push(h.state.currentChatId.value); throw { status } } }
+    t.mock.method(h.state.chatThreadsStore, 'updateThreadSummary', () => assert.fail('失败详情不能写入列表'))
     assert.equal(await h.state.selectThreadFromRoute('remembered-thread'), [403, 404, 410].includes(status) ? false : null)
-    assert.equal(errors, 1)
+    assert.deepEqual(reads, ['remembered-thread'])
   })
 }
 
 for (const historyLoaded of [false, true]) {
   for (const status of [403, 404, 410, 503, undefined]) {
     test(`缓存线程（历史${historyLoaded ? '已加载' : '未加载'}）遇到 ${status ?? '网络错误'}，失效结果传回路由协调器`, async (t) => {
-      const errors = []
+      const reads = []
       const h = await mountSessionWorkspace(t, async () => { throw { status } }, {
         threadId: historyLoaded ? 'cached' : 'previous',
         runtime: { resumeActiveRunForThread: () => assert.fail('失效或读取失败时不能恢复执行') }
@@ -237,49 +289,12 @@ for (const historyLoaded of [false, true]) {
       h.state.chatThreadsStore.threads = [{ id: 'cached', agent: { id: 'agent' }, yuxi: {} }]
       h.runtime.getThreadState('cached').historyLoaded = historyLoaded
       t.mock.method(h.agentStore, 'fetchAgentDetail', async () => ({ can_run: false }))
-      t.mock.method(h.agentApi, 'getPublicThread', async () => { throw { status } })
-      t.mock.method(h.state.chatThreadsStore, 'upsertThread', () => assert.fail('错误响应不能写入导航列表'))
+      h.state.timelineRef.value = { refresh: async () => { reads.push(h.state.currentChatId.value); throw { status } } }
+      t.mock.method(h.state.chatThreadsStore, 'updateThreadSummary', () => assert.fail('错误响应不能写入导航列表'))
       t.mock.method(message, 'error', () => {})
-      t.mock.method(console, 'error', (...args) => errors.push(args.at(-1)?.status))
       assert.equal(await h.state.selectThreadFromRoute('cached'), [403, 404, 410].includes(status) ? false : null)
-      assert.deepEqual(errors, [status])
+      assert.deepEqual(reads, ['cached'])
       assert.equal(h.state.isLoadingMessages.value, false)
     })
   }
 }
-
-
-test('新建会话沿用最近模型偏好，已有会话始终使用自己的绑定', async (t) => {
-  const h = await mountSessionWorkspace(t)
-  h.state.configStore.config.default_model = 'system:model'
-  h.state.handleModelSelect('preferred:model')
-  delete h.state.selectedModelByThread.__draft__
-  assert.equal(h.state.currentModelSpec.value, 'preferred:model')
-  h.state.currentThread.value = { id: 'existing', agent: { model: 'bound:model' } }
-  assert.equal(h.state.currentModelSpec.value, 'bound:model')
-  h.state.handleModelSelect('')
-  assert.equal(h.state.savedChatModelPreference.value, '')
-})
-
-test('冷启动直达归档会话可读取历史，且不能发送或恢复执行', async (t) => {
-  const history = []
-  const h = await mountSessionWorkspace(t, async ({ threadId }) => { history.push(threadId) }, {
-    runtime: {
-      resumeActiveRunForThread: () => assert.fail('归档会话不能恢复执行'),
-      resumeQueuedInputs: () => assert.fail('归档会话不能恢复排队输入')
-    }
-  })
-  assert.equal(h.state.chatThreadsStore.currentThreadId, null)
-  t.mock.method(h.agentApi, 'getPublicThread', async (id) => ({ id, agent: { id: 'agent' }, yuxi: { archived: true } }))
-  t.mock.method(h.agentStore, 'fetchAgentDetail', async () => ({ can_run: true }))
-  t.mock.method(h.state.chatThreadsStore, 'markThreadViewed', async () => {})
-  t.mock.method(h.state.scrollController, 'scrollToBottomStaticForce', async () => {})
-  assert.equal(await h.state.selectThreadFromRoute('archived-direct'), true)
-  assert.deepEqual(history, ['archived-direct'])
-  assert.equal(h.state.currentThreadId.value, 'archived-direct')
-  assert.equal(h.state.threadArchived.value, true)
-  assert.equal(h.state.agentExecutionAvailable.value, false)
-  assert.deepEqual(h.state.chatThreadsStore.historyThreads, [])
-  h.state.userInput.value = '不应发送'
-  assert.equal(await h.state.handleSendMessage(), false)
-})

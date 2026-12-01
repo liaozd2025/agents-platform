@@ -11,7 +11,7 @@ import json
 import os
 import uuid
 from datetime import UTC, datetime, timedelta
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 
 import asyncpg
 import pytest
@@ -480,6 +480,73 @@ async def test_thread_artifact_preview_http_preserves_raw_download(test_client, 
     assert raw_response.status_code == 200, raw_response.text
     assert raw_response.content == content
     assert raw_response.headers["content-type"].startswith("text/markdown")
+
+
+async def test_public_office_artifact_preview_returns_original_file(test_client, standard_user, admin_headers):
+    """公开 preview=true 返回原件，并检查产物和 Thread 的访问边界。"""
+    headers = standard_user["headers"]
+    thread_id = await _create_thread_for_user(test_client, headers)
+    content = (Path(__file__).resolve().parents[2] / "data" / "测试文档.docx").read_bytes()
+    try:
+        artifact_path = await _upload_project_file(test_client, headers, thread_id, "preview.docx", content, artifact_path=True)
+        url = f"/api/v1/agents/sessions/{thread_id}/artifacts/{artifact_path.lstrip('/')}"
+        params = {"preview": True}
+        response = await test_client.get(url, params=params, headers=headers)
+        assert response.status_code == 200, response.text
+        assert response.headers["content-type"] == "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        assert response.headers["x-yuxi-preview-type"] == "office"
+        assert response.headers["x-yuxi-preview-filename"] == "preview.docx"
+        assert response.headers["content-disposition"].startswith("attachment;")
+        assert response.headers["x-content-type-options"] == "nosniff"
+        assert response.content == content
+
+        denied = await test_client.get(url, params=params, headers=admin_headers)
+        assert denied.status_code == 404
+    finally:
+        await archive_public_thread(test_client, headers, thread_id)
+        await delete_created_threads(thread_id)
+
+
+@pytest.mark.parametrize(
+    ("filename", "content", "media_type", "preview_type"),
+    [
+        ("sample.mp3", b"ID3\x04\x00\x00\x00\x00\x00\x00", "audio/mpeg", "audio"),
+        ("sample.mp4", b"\x00\x00\x00\x18ftypisom", "video/mp4", "video"),
+    ],
+)
+async def test_media_preview_in_viewer_and_artifact_preserves_authorized_download(
+    test_client, standard_user, admin_headers, filename, content, media_type, preview_type
+):
+    """音视频预览在 Viewer 与产物入口均返回原件，跨账号不可读取。"""
+    headers = standard_user["headers"]
+    thread_id = await _create_thread_for_user(test_client, headers)
+    try:
+        path = await _upload_project_file(test_client, headers, thread_id, filename, content, artifact_path=True)
+        artifact_url = f"/api/v1/agents/sessions/{thread_id}/artifacts/{path.lstrip('/')}"
+        paths = [
+            ("/api/viewer/filesystem/file", {"thread_id": thread_id, "path": f"/{filename}"}),
+            (artifact_url, {"preview": True}),
+        ]
+        for url, params in paths:
+            response = await test_client.get(url, params=params, headers=headers)
+            assert response.status_code == 200, response.text
+            assert response.headers["content-type"] == media_type
+            assert response.headers["x-yuxi-preview-type"] == preview_type
+            assert response.headers["content-disposition"].startswith("attachment;")
+            assert response.headers["x-content-type-options"] == "nosniff"
+            assert response.content == content
+
+            unauthenticated = await test_client.get(url, params=params)
+            assert unauthenticated.status_code == 401
+            denied = await test_client.get(url, params=params, headers=admin_headers)
+            assert denied.status_code == 404
+
+        download = await test_client.get(artifact_url, headers=headers)
+        assert download.status_code == 200, download.text
+        assert download.content == content
+    finally:
+        await archive_public_thread(test_client, headers, thread_id)
+        await delete_created_threads(thread_id)
 
 
 async def _create_thread_for_user(test_client, headers: dict[str, str]) -> str:

@@ -46,11 +46,7 @@ async def list_fact_layer(session: AsyncSession, product: str) -> dict:
     try:
         columns = await load_fact_columns(session)
         result = await session.execute(
-            text(
-                f"SELECT * FROM {FACT_TABLE} "
-                "WHERE (:product = '' OR product_id ILIKE '%' || :product || '%') "
-                "ORDER BY product_id"
-            ),
+            text(f"SELECT * FROM {FACT_TABLE} WHERE (:product = '' OR product_id ILIKE '%' || :product || '%') ORDER BY product_id"),
             {"product": (product or "").strip()},
         )
         rows = [dict(row._mapping) for row in result]
@@ -58,7 +54,7 @@ async def list_fact_layer(session: AsyncSession, product: str) -> dict:
             row.pop("sources", None)
             row.pop("updated_at", None)
     except Exception:
-        logger.warning("读取产品事实表失败，按空表返回", exc_info=True)
+        logger.opt(exception=True).warning("读取产品事实表失败，按空表返回")
         return {"columns": [], "rows": []}
     return {"columns": columns, "rows": rows}
 

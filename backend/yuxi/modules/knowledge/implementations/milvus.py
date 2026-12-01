@@ -23,8 +23,8 @@ from pymilvus import (
 from yuxi.infrastructure.filesystem import await_io
 from yuxi.infrastructure.observability.logging import logger
 from yuxi.modules.knowledge.base import FileStatus, KBEmbeddingModelMissingError, KnowledgeExecutor
-from yuxi.modules.knowledge.chunking.dispatcher import IngestionChunk, chunk_markdown
-from yuxi.modules.knowledge.chunking.ragflow_like.nlp import count_tokens
+from yuxi.modules.knowledge.chunking.dispatcher import IngestionChunk, calculate_chunk_stats, chunk_markdown
+from yuxi.modules.knowledge.file_status import INDEX_CLAIM_STATUSES
 from yuxi.modules.knowledge.read_models import KnowledgeBaseConfig
 from yuxi.modules.knowledge.repositories.chunks import KnowledgeChunkRepository
 from yuxi.modules.knowledge.repositories.files import KnowledgeFileRepository
@@ -356,10 +356,11 @@ class MilvusKB(KnowledgeExecutor):
             else:
                 recall_top_k = final_top_k
 
-            active_expr = await self._build_active_generation_expr(kb_id)
+            active_expr, active_params = await self._build_active_generation_expr(kb_id)
             file_expr = await self._build_file_name_expr(kb_id, merged_kwargs.get("file_name"))
+            file_ids_expr = self._build_explicit_file_ids_expr(merged_kwargs.get("file_ids"))
             text_expr, highlighter = self._build_text_search(merged_kwargs, search_mode, query_text)
-            filter_expr = " and ".join(f"({expr})" for expr in (active_expr, file_expr, text_expr) if expr)
+            filter_expr = " and ".join(f"({expr})" for expr in (active_expr, file_expr, file_ids_expr, text_expr) if expr)
 
             output_fields = ["content", "chunk_id", "file_id", "generation", "chunk_index"]
             retrieved_chunks: list[dict] = []
@@ -376,6 +377,7 @@ class MilvusKB(KnowledgeExecutor):
                     param=search_params,
                     limit=recall_top_k,
                     expr=filter_expr,
+                    expr_params=active_params,
                     output_fields=output_fields,
                     highlighter=highlighter,
                 )
@@ -405,6 +407,7 @@ class MilvusKB(KnowledgeExecutor):
                     param=bm25_search_params,
                     limit=bm25_top_k,
                     expr=filter_expr,
+                    expr_params=active_params,
                     output_fields=output_fields,
                     highlighter=highlighter,
                 )
@@ -430,6 +433,7 @@ class MilvusKB(KnowledgeExecutor):
                     param={"metric_type": VECTOR_METRIC_TYPE, "params": {"nprobe": 10}},
                     limit=recall_top_k,
                     expr=filter_expr,
+                    expr_params=active_params,
                 )
                 bm25_request = AnnSearchRequest(
                     data=[query_text],
@@ -440,6 +444,7 @@ class MilvusKB(KnowledgeExecutor):
                     },
                     limit=bm25_top_k,
                     expr=filter_expr,
+                    expr_params=active_params,
                 )
                 results = await run_milvus_query_io(
                     collection.hybrid_search,
@@ -488,6 +493,7 @@ class MilvusKB(KnowledgeExecutor):
                     allowed = await run_milvus_query_io(
                         collection.query,
                         expr=f"({filter_expr}) and chunk_id in {json.dumps(chunk_ids)}",
+                        expr_params=active_params,
                         output_fields=["chunk_id"],
                     )
                     allowed_ids = {chunk["chunk_id"] for chunk in allowed}
@@ -734,20 +740,22 @@ class MilvusKB(KnowledgeExecutor):
         processing_job_id: str | None = None,
         processing_owner: str | None = None,
     ) -> dict:
-        """索引已解析文件（状态 INDEXING → INDEXED/ERROR_INDEXING）。"""
-        await documents.load_file_meta(kb_id, file_id)
-        # 在投影锁内先检查 PG 可见事实，删除后不能重新创建外部集合。
+        """索引文件：文件夹和没有正文的文件在领取前失败；可入库文件再声明为 INDEXING。"""
+        file_meta = await documents.load_file_meta(kb_id, file_id)
+        # done 同时是文件夹就绪值，必须在声明前拒绝，不能只靠状态集合区分。
+        if file_meta.get("is_folder"):
+            raise ValueError(f"Cannot index folder '{file_id}'")
+        if not file_meta.get("markdown_file"):
+            raise ValueError("File has not been parsed yet (no markdown_file)")
+        # 删除、缺正文和文件夹都在创建外部集合与领取之前拒绝。
+        if await self._file_deleted(kb_id, file_id):
+            raise ValueError(f"File {file_id} was deleted before indexing")
         collection = await self._get_or_create_milvus_collection(kb_id, embedding_model_spec)
         if not collection:
             raise ValueError(f"Failed to get Milvus collection for {kb_id}")
 
         embedding_function = get_embedding_function(embedding_model_spec)
-
-        allowed_statuses = {
-            FileStatus.PARSED,
-            FileStatus.ERROR_INDEXING,
-            FileStatus.INDEXED,
-        }
+        allowed_statuses = set(INDEX_CLAIM_STATUSES)
         file_repo = KnowledgeFileRepository()
         owner_filter = (
             {"processing_job_id": processing_job_id, "processing_owner": processing_owner}
@@ -782,28 +790,8 @@ class MilvusKB(KnowledgeExecutor):
 
         file_meta = documents.file_record_to_meta(claimed_record)
         params = dict(file_meta.get("processing_params") or {})
-        if not file_meta.get("markdown_file"):
-            reset_data = {
-                "status": FileStatus.UPLOADED,
-                "error_message": None,
-                "processing_job_id": None,
-                "processing_owner": None,
-            }
-            if operator_id:
-                reset_data["updated_by"] = operator_id
-            updated_record = await file_repo.update_fields_if_status(
-                kb_id=kb_id,
-                file_id=file_id,
-                allowed_statuses={FileStatus.INDEXING},
-                data=reset_data,
-                **owner_filter,
-            )
-            if updated_record is None and processing_owner is not None:
-                raise asyncio.CancelledError("File processing owner was lost")
-            raise ValueError("File has not been parsed yet (no markdown_file)")
-
+        generation = await file_repo.begin_index_generation(kb_id=kb_id, file_id=file_id, **owner_filter)
         try:
-            generation = await file_repo.begin_index_generation(kb_id=kb_id, file_id=file_id, **owner_filter)
             file_meta["generation"] = generation
             chunk_parser_config = dict(params.get("chunk_parser_config") or {})
             chunk_parser_config.setdefault("embed_model_id", (await system_options.get())["embed_model"])
@@ -821,7 +809,7 @@ class MilvusKB(KnowledgeExecutor):
                 f"chunk_parser_config={params.get('chunk_parser_config')}"
             )
 
-            chunk_stats = self._calculate_chunk_stats(chunks)
+            chunk_stats = calculate_chunk_stats(chunks)
             await self._embed_and_store_chunks(kb_id, file_id, collection, chunks, embedding_function)
 
             logger.info(f"Indexed file {file_id} generation {generation} into Milvus")
@@ -836,6 +824,9 @@ class MilvusKB(KnowledgeExecutor):
             return documents.file_record_to_meta(updated_record)
 
         except (Exception, asyncio.CancelledError) as e:
+            if await self._file_deleted(kb_id, file_id):
+                await self._discard_deleted_file_generation(kb_id, file_id, generation)
+                raise
             if isinstance(e, asyncio.CancelledError):
                 current_task = asyncio.current_task()
                 if current_task is not None and current_task.cancelling():
@@ -866,13 +857,6 @@ class MilvusKB(KnowledgeExecutor):
     def _split_text_into_chunks(self, text: str, file_id: str, filename: str, params: dict) -> list[IngestionChunk]:
         """将文本分割成块"""
         return chunk_markdown(text, file_id, filename, params)
-
-    def _calculate_chunk_stats(self, chunks: list[IngestionChunk]) -> dict[str, int]:
-        """统计 chunk 数量与 token 总数。"""
-        return {
-            "chunk_count": len(chunks),
-            "token_count": sum(count_tokens(chunk["content"]) for chunk in chunks),
-        }
 
     async def _embed_and_store_chunks(
         self,
@@ -988,15 +972,45 @@ class MilvusKB(KnowledgeExecutor):
 
     # ==== 内部辅助：检索过滤与结果装配 ====
 
-    async def _build_active_generation_expr(self, kb_id: str) -> str:
-        """先过滤非服务代次，避免不可见候选占满 Milvus top-k。"""
-        grouped: dict[int, list[str]] = {}
+    async def _build_active_generation_expr(self, kb_id: str) -> tuple[str, dict[str, list[str]]]:
+        """按 PostgreSQL 活动代次绑定文件清单，在 Milvus 截取 top-k 前过滤。"""
+        params: dict[str, list[str]] = {}
+        clauses = []
         for file_id, generation in await KnowledgeFileRepository().list_active_generations(kb_id):
-            grouped.setdefault(generation, []).append(file_id)
-        return (
-            " or ".join(f"(generation == {generation} and file_id in {json.dumps(file_ids)})" for generation, file_ids in grouped.items())
-            or "file_id in []"
-        )
+            key = f"files_{generation}"
+            if key not in params:
+                clauses.append(f"(generation == {generation} and file_id in {{{key}}})")
+                params[key] = []
+            params[key].append(file_id)
+        return " or ".join(clauses) or "file_id in []", params
+
+    async def _file_deleted(self, kb_id: str, file_id: str) -> bool:
+        """索引写入期间文件被删除时，本次代次不能留下 chunk。"""
+
+        record = await KnowledgeFileRepository().get_by_file_id(file_id, include_deleted=True)
+        return record is None or record.kb_id != kb_id or record.deleted_at is not None
+
+    async def _discard_deleted_file_generation(self, kb_id: str, file_id: str, generation: int) -> None:
+        """文件已经删除时撤销本次代次。清理失败只记录，原来的失败继续抛出。"""
+
+        try:
+            await self.delete_file_chunks_only(kb_id, file_id, generation=generation, update_file_stats=False)
+        except Exception as cleanup_error:
+            logger.error(
+                "Deleted file chunk cleanup failed: kb_id={}, file_id={}, generation={}, error_type={}",
+                kb_id,
+                file_id,
+                generation,
+                type(cleanup_error).__name__,
+            )
+
+    @staticmethod
+    def _build_explicit_file_ids_expr(file_ids: list[str] | None) -> str | None:
+        """调用方 file_ids 只再收窄活动代次过滤，空列表不命中任何文件。"""
+
+        if file_ids is None:
+            return None
+        return f"file_id in {json.dumps(list(file_ids))}"
 
     async def _build_file_name_expr(self, kb_id: str, file_name: str | None) -> str | None:
         """把文件名筛选转换为 file_id 过滤表达式；无匹配时返回恒假表达式。"""

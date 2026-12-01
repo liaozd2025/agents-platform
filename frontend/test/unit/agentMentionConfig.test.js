@@ -47,7 +47,7 @@ test('文件 mention 来自附件元数据并按路径去重', async () => {
   }
 })
 
-test('资源 mention 按智能体选择生成，不把预加载 Skills 当成可提及资源', async () => {
+test('连接器 mention 来自本人可用目录，Skills 仍按智能体选择生成', async () => {
   const server = await createTestServer({
     server: { middlewareMode: true, hmr: false },
     appType: 'custom'
@@ -68,16 +68,28 @@ test('资源 mention 按智能体选择生成，不把预加载 Skills 当成可
             ]
           }
         }),
-        agentConfig: ref(agentConfig)
+        agentConfig: ref(agentConfig),
+        mcpServers: ref([
+          { slug: 'mcp-a', name: '连接器 A', available: true },
+          { slug: 'mcp-b', name: '连接器 B', available: true },
+          { slug: 'abridge', name: 'aBridge 设备', available: true },
+          { slug: 'disabled', available: false },
+          { slug: 'other-user', available: false },
+          { slug: 'revoked', available: false },
+          { slug: 'knowledge', name: '知识库', available: true }
+        ])
       })
       return mentionConfig.value.mcps
     }
 
-    assert.deepEqual(getMentionMcps({}), [])
-    assert.deepEqual(getMentionMcps({ mcps: null }), [])
-    assert.deepEqual(getMentionMcps({ mcps: ['mcp-b'] }), [
-      { slug: 'mcp-b', name: 'MCP B', description: '' }
-    ])
+    const expected = [
+      { slug: 'mcp-a', name: '连接器 A', description: '' },
+      { slug: 'mcp-b', name: '连接器 B', description: '' }
+    ]
+    assert.deepEqual(getMentionMcps({}), expected)
+    assert.deepEqual(getMentionMcps({ mcps: [] }), expected)
+    assert.deepEqual(getMentionMcps({ mcps: ['mcp-b'] }), expected)
+    assert.deepEqual(getMentionMcps({ mcps: 'all' }), expected)
 
     const getMentionSkills = (agentConfig) => {
       const options = [
@@ -135,6 +147,86 @@ test('智能体 mention 只包含可运行目录并响应目录更新', async ()
     assert.deepEqual(mentionConfig.value.agents, [agents.value[0]])
     agents.value = []
     assert.deepEqual(mentionConfig.value.agents, [])
+  } finally {
+    await server.close()
+  }
+})
+
+test('插件 mention 只包含已启用且当前可见的插件，并响应配置变化', async () => {
+  const server = await createTestServer({
+    server: { middlewareMode: true, hmr: false },
+    appType: 'custom'
+  })
+  try {
+    const { useAgentMentionConfig } = await server.ssrLoadModule(
+      '/src/modules/session/model/useAgentMentionConfig.js'
+    )
+    const configurableItems = ref({
+      plugins: { kind: 'plugins', default: [], options: [
+        { key: 'abridge', name: '设备操作', description: '操作已连接设备' },
+        { key: 'custom-image', name: '自定义图像' }
+      ] }
+    })
+    const agentConfig = ref({ plugins: ['abridge', 'hidden', 'unknown', 'abridge'] })
+    const { mentionConfig } = useAgentMentionConfig({
+      currentThreadAttachments: ref([]), configurableItems, agentConfig
+    })
+    assert.deepEqual(mentionConfig.value.plugins, [
+      { id: 'abridge', name: '设备操作', description: '操作已连接设备' }
+    ])
+    agentConfig.value = { plugins: [] }
+    assert.deepEqual(mentionConfig.value.plugins, [])
+    agentConfig.value = {}
+    assert.deepEqual(mentionConfig.value.plugins, [])
+    agentConfig.value = { plugins: ['custom-image'] }
+    assert.deepEqual(mentionConfig.value.plugins, [
+      { id: 'custom-image', name: '自定义图像', description: '' }
+    ])
+    configurableItems.value.plugins.options = []
+    assert.deepEqual(mentionConfig.value.plugins, [])
+  } finally {
+    await server.close()
+  }
+})
+
+test('已有会话资源目录遵循快照，草稿候选来自当前智能体', async () => {
+  const server = await createTestServer({
+    server: { middlewareMode: true, hmr: false }, appType: 'custom'
+  })
+  try {
+    const { useAgentMentionConfig } = await server.ssrLoadModule(
+      '/src/modules/session/model/useAgentMentionConfig.js'
+    )
+    const sessionResources = ref({
+      plugins: [{ key: 'abridge', name: '设备操作' }],
+      skills: [{ key: 'old-skill', name: '旧会话 Skill' }],
+      knowledges: [{ key: 'old-kb', name: '旧会话知识库' }]
+    })
+    const { mentionConfig } = useAgentMentionConfig({
+      currentThreadAttachments: ref([]),
+      configurableItems: ref({
+        plugins: { options: [{ key: 'custom-image', name: '自定义图像' }] },
+        skills: { options: [{ key: 'new-skill', name: '当前 Skill' }] },
+        knowledges: { options: [{ key: 'new-kb', name: '当前知识库' }] }
+      }),
+      agentConfig: ref({ plugins: ['custom-image'], skills: ['new-skill'], knowledges: ['new-kb'] }),
+      sessionResources
+    })
+    assert.deepEqual(mentionConfig.value.plugins, [
+      { id: 'abridge', name: '设备操作', description: '' }
+    ])
+    assert.deepEqual(mentionConfig.value.skills, [{ slug: 'old-skill', name: '旧会话 Skill', description: '' }])
+    assert.deepEqual(mentionConfig.value.knowledgeBases, [{ kb_id: 'old-kb', name: '旧会话知识库', description: '' }])
+    sessionResources.value = {}
+    assert.deepEqual(mentionConfig.value.plugins, [])
+    assert.deepEqual(mentionConfig.value.skills, [])
+    assert.deepEqual(mentionConfig.value.knowledgeBases, [])
+    sessionResources.value = null
+    assert.deepEqual(mentionConfig.value.plugins, [
+      { id: 'custom-image', name: '自定义图像', description: '' }
+    ])
+    assert.deepEqual(mentionConfig.value.skills, [{ slug: 'new-skill', name: '当前 Skill', description: '' }])
+    assert.deepEqual(mentionConfig.value.knowledgeBases, [{ kb_id: 'new-kb', name: '当前知识库', description: '' }])
   } finally {
     await server.close()
   }

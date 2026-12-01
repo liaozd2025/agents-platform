@@ -65,12 +65,24 @@ function safeErrorData(errorData, status, publicMessage) {
 }
 
 /**
- * 提取后端业务错误的可展示 detail。仅当 detail 是含字符串 code 与 message 的对象时
- * 透传这两个字段（其余字段一律丢弃）；message 由后端保证已脱敏、可直接展示。
- * 数组形态（FastAPI schema 校验，可能回显敏感输入）与字符串 detail 不适用此契约。
+ * 提取后端业务错误的可展示 detail。对象形态仅透传 code 与 message 两个字符串字段
+ * （其余字段一律丢弃）。
+ *
+ * 字符串 detail 只在状态码本身表达"请求与当前资源状态冲突"时透传（409/410），
+ * 例如 {"detail":"Thread 已归档"}；这类文案说明的是用户可自行处理的状态，且比
+ * "请刷新后重试" 更准确。401/403/422/5xx 仍使用脱敏兜底文案，避免把权限或
+ * 服务端内部信息原样展示给终端用户。
+ * 数组形态（FastAPI schema 校验，可能回显敏感输入）不适用此契约。
  */
-function extractBusinessErrorDetail(errorData) {
+const STRING_DETAIL_STATUSES = new Set([409, 410])
+
+function extractBusinessErrorDetail(errorData, status) {
   const detail = errorData?.detail
+  if (typeof detail === 'string') {
+    if (!STRING_DETAIL_STATUSES.has(status)) return null
+    const message = detail.trim()
+    return message ? { code: '', message } : null
+  }
   if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return null
   if (typeof detail.code !== 'string' || typeof detail.message !== 'string') return null
   return { code: detail.code, message: detail.message }
@@ -123,7 +135,7 @@ function publicErrorMessage(url, status, headers, requiresAuth) {
  * @param {string} url - API端点
  * @param {Object} options - 请求选项
  * @param {boolean} requiresAuth - 是否需要认证头
- * @param {string} responseType - 响应类型: 'json' | 'text' | 'blob'
+ * @param {string} responseType - 响应类型: 'json' | 'text' | 'blob' | 'response'
  * @returns {Promise} - 请求结果
  */
 /** 普通请求与SSE共用身份模块的失效处理，OA嵌入由父页面重新授权。 */
@@ -148,18 +160,23 @@ export async function apiRequest(url, options = {}, requiresAuth = true, respons
       }
     }
 
-    // 如果需要认证，添加认证头
+    // 401 只对发出请求时的凭据生效。
+    const requestToken = requiresAuth ? getApiToken() : ''
     if (requiresAuth) {
-      if (!getApiToken()) {
+      if (!requestToken) {
         throw new Error('用户未登录')
       }
 
-      Object.assign(requestOptions.headers, getApiAuthHeaders())
+      Object.assign(requestOptions.headers, getApiAuthHeaders(requestToken))
       requestOptions.signal = getApiAuthSignal(requestOptions.signal)
     }
 
     // 发送请求
     const response = await fetch(url, requestOptions)
+    if (responseType === 'response' && response.status === 304 &&
+      requestOptions.method === 'GET' && requestOptions.headers['If-None-Match']) {
+      return response
+    }
 
     // 处理API返回的错误
     if (!response.ok) {
@@ -182,7 +199,7 @@ export async function apiRequest(url, options = {}, requiresAuth = true, respons
       }
 
       // 特殊处理401和403错误
-      const businessDetail = extractBusinessErrorDetail(errorData)
+      const businessDetail = extractBusinessErrorDetail(errorData, response.status)
       const error = new Error(businessDetail?.message || errorMessage)
       error.status = response.status
       error.headers = safeResponseHeaders(response.headers)
@@ -194,13 +211,14 @@ export async function apiRequest(url, options = {}, requiresAuth = true, respons
         headers: error.headers
       }
 
-      if (response.status === 401 && requiresAuth) {
-        console.warn('[认证诊断] 首个受保护接口返回 401', safeRequestMetadata(url, requestOptions, response))
-        handleUnauthorizedError(error)
-      } else if (response.status === 403) {
-        throw error
-      } else if (response.status === 500) {
-        throw error
+      if (response.status === 401 && requiresAuth && getApiToken() === requestToken) {
+        message.error('登录已过期，请重新登录')
+        handleApiUnauthorized()
+
+        // 先显示提示，期间如果用户已登录，保留当前页面。
+        setTimeout(() => {
+          if (!getApiToken() && window.location.pathname !== '/login') window.location.href = '/login'
+        }, 1500)
       }
 
       throw error
@@ -238,7 +256,7 @@ export async function apiRequest(url, options = {}, requiresAuth = true, respons
  * @param {string} url - API端点
  * @param {Object} options - 请求选项
  * @param {boolean} requiresAuth - 是否需要认证
- * @param {string} responseType - 响应类型: 'json' | 'text' | 'blob'
+ * @param {string} responseType - 响应类型: 'json' | 'text' | 'blob' | 'response'
  * @returns {Promise} - 请求结果
  */
 export function apiGet(url, options = {}, requiresAuth = true, responseType = 'json') {

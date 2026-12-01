@@ -64,6 +64,7 @@ async function attachmentDraftOwnership(page) {
         json = { id: 1, uid: 'attachment-fixture', username: '附件验证', role: 'user' }
       else if (path === '/api/agent') json = { agents: [agent] }
       else if (path === `/api/agent/${agentId}`) json = agent
+      else if (path === '/api/mention/resources') json = {}
       else if (path === '/api/v1/agents/sessions')
         json = { data: raw.includes('is_pinned=true') ? [] : sessions, has_more: false }
       else if (path.endsWith('/items')) json = { data: [], has_more: false, yuxi: { runs: [] } }
@@ -137,7 +138,7 @@ async function attachmentDraftOwnership(page) {
     await probe.screenshot({ path: '/tmp/yuxi-attachment-draft-owner.png' })
     await probe.getByRole('button', { name: '折叠侧边栏', exact: true }).click()
     await probe.evaluate(() => document.documentElement.classList.add('dark'))
-    await probe.setViewportSize({ width: 390, height: 844 })
+    await probe.setViewportSize({ width: 1024, height: 844 })
     await probe.waitForTimeout(350)
     await probe.screenshot({ path: '/tmp/yuxi-attachment-draft-owner-dark.png' })
     return { originalDraftRetained: true, otherDraftUntouched: true, delayedUpload: true }

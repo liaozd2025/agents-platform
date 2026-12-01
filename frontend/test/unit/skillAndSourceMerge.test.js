@@ -177,9 +177,9 @@ test('技能广场下载的个人技能归入技能广场技能，个人上传�
 test('无 OA 链接来源保留片段和完整文件入口', () => {
   const text = source('modules/knowledge/ui/KbResultGroupedList.vue')
   assert.match(text, /<button\s+v-else[\s\S]*?@click="openFileChunksModal\(fileGroup\)"/)
-  assert.match(text, /@click="openFileDetail\(fileGroup\)"/)
+  assert.match(text, /@click\.stop="openDocument\(fileGroup\)"/)
   assert.match(text, /<KbFileChunksModal\s+v-model:open="chunksModalVisible"/)
-  assert.match(text, /<FileDetailModal\s+v-model:open="fileDetailOpen"/)
+  assert.match(text, /<FileDetailModal[\s\S]*?v-model:open="documentOpen"/)
 })
 
 test('技能广场分类对齐《技能广场分类及分类规则》', () => {

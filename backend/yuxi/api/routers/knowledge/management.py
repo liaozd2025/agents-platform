@@ -31,11 +31,16 @@ from yuxi.modules.knowledge.chunking.presets import get_chunk_preset_options, no
 from yuxi.modules.knowledge.factory import KnowledgeBaseFactory
 from yuxi.modules.knowledge.graphs.service import KnowledgeGraphService
 from yuxi.modules.knowledge.runtime import knowledge_base as knowledge_base_manager
+from yuxi.modules.knowledge.services import access as knowledge_access
 from yuxi.modules.knowledge.services import administration, documents, graph_build
+from yuxi.modules.knowledge.services import bases as knowledge_bases
+from yuxi.modules.knowledge.services import directories as knowledge_directories
+from yuxi.modules.knowledge.services import statistics as knowledge_statistics
 from yuxi.modules.knowledge.services.document_actions import (
     submit_document_action,
     submit_pending_document_action,
 )
+from yuxi.modules.knowledge.services.retrieval import query_with_overrides
 from yuxi.modules.knowledge.services.uploads import stage_document
 from yuxi.modules.knowledge.utils import (
     is_minio_url,
@@ -137,7 +142,7 @@ async def get_knowledge_bases(
 ):
     """获取所有知识库（根据用户权限过滤）"""
     try:
-        knowledge_bases = await knowledge_base_manager.get_knowledge_bases_by_uid(current_user.uid)
+        knowledge_bases = await knowledge_access.get_knowledge_bases_by_uid(current_user.uid)
         if authorization.has_permission("knowledge_base:manage"):
             return serialize_knowledge_base_list(knowledge_bases)
         return {
@@ -164,13 +169,9 @@ async def create_knowledge_base(
     current_user: User = Depends(require_knowledge_base_manage_permission),
 ):
     """创建知识库"""
-    logger.debug(
-        f"Create knowledge_base {name} with kb_type {kb_type}, "
-        f"llm_model_spec {llm_model_spec}, "
-        f"embedding_model_spec {embedding_model_spec}, share_config {share_config}"
-    )
+    logger.debug("Create knowledge_base")
     try:
-        knowledge_base_info = await knowledge_base_manager.create_knowledge_base(
+        knowledge_base_info = await knowledge_bases.create_knowledge_base(
             name,
             description,
             kb_type=kb_type,
@@ -200,7 +201,7 @@ async def create_knowledge_base(
 async def get_accessible_knowledge_bases(current_user: User = Depends(require_knowledge_base_read_permission)):
     """获取当前用户有权访问的知识库列表（用于智能体配置）"""
     try:
-        knowledge_bases = await knowledge_base_manager.get_knowledge_bases_by_uid(current_user.uid)
+        knowledge_bases = await knowledge_access.get_knowledge_bases_by_uid(current_user.uid)
 
         accessible = [
             {
@@ -211,7 +212,7 @@ async def get_accessible_knowledge_bases(current_user: User = Depends(require_kn
                 "kb_type": kb.kb_type,
                 "embedding_model_spec": kb.embedding_model_spec,
                 "stats": serialize_knowledge_base(kb)["stats"],
-                "supports_documents": knowledge_base_manager.knowledge_base_type_supports_documents(kb.kb_type),
+                "supports_documents": KnowledgeBaseFactory.supports_documents(kb.kb_type),
                 "supports_document_read": KnowledgeBaseFactory.get_kb_class(kb.kb_type).supports_document_read,
             }
             for kb in knowledge_bases
@@ -233,7 +234,7 @@ async def get_knowledge_base_info(
     authorization: AuthorizationContext = Depends(get_authorization_context),
 ):
     """获取知识库详细信息"""
-    knowledge_base = await knowledge_base_manager.get_knowledge_base_info(kb_id, include_files=include_files)
+    knowledge_base = await knowledge_bases.get_knowledge_base_info(kb_id, include_files=include_files)
     if knowledge_base is None:
         raise HTTPException(status_code=404, detail="Knowledge base not found")
     permission = resolve_knowledge_base_permission(current_user, knowledge_base)
@@ -251,15 +252,11 @@ async def update_knowledge_base_info(
     current_user: User = Depends(require_knowledge_base_manage),
 ):
     """更新知识库信息"""
-    logger.debug(
-        f"[update_knowledge_base_info] 接收到的参数: name={data.name}, "
-        f"llm_model_spec={data.llm_model_spec}, "
-        f"share_config={data.share_config}"
-    )
+    logger.debug("Update knowledge_base {}", kb_id)
     try:
         update_llm_model_spec = "llm_model_spec" in data.model_fields_set
 
-        knowledge_base = await knowledge_base_manager.update_knowledge_base(
+        knowledge_base = await knowledge_bases.update_knowledge_base(
             kb_id,
             data.name,
             data.description,
@@ -283,9 +280,9 @@ async def update_knowledge_base_info(
 @knowledge.delete("/knowledge-bases/{kb_id}")
 async def delete_knowledge_base(kb_id: str, current_user: User = Depends(require_knowledge_base_manage)):
     """删除知识库"""
-    logger.debug(f"Delete knowledge_base {kb_id}")
+    logger.debug("Delete knowledge_base {}", kb_id)
     try:
-        await knowledge_base_manager.delete_knowledge_base(kb_id)
+        await knowledge_bases.delete_knowledge_base(kb_id)
 
         return {"message": "删除成功"}
     except HTTPException:
@@ -461,18 +458,22 @@ async def list_documents(
     page: int = Query(1, ge=1, description="页码"),
     page_size: int = Query(100, ge=1, le=500, description="每页数量"),
     recursive: bool = Query(False, description="是否跨目录筛选"),
+    sort_by: str | None = Query(None, description="排序字段：filename、content_amount、status、created_at"),
+    sort_order: str | None = Query(None, description="排序方向：ascend 或 descend"),
     current_user: User = Depends(require_knowledge_base_read),
 ):
-    """分页获取知识库文件列表。"""
+    """分页获取知识库文件列表。排序可选，作用于筛选后的全部记录。"""
     await _ensure_knowledge_base_supports_documents(kb_id, "文档查看")
     try:
-        return await knowledge_base_manager.list_document_files(
+        return await documents.list_document_files(
             kb_id,
             parent_id=parent_id,
             status=status,
             page=page,
             page_size=page_size,
             recursive=recursive,
+            sort_by=sort_by,
+            sort_order=sort_order,
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -487,16 +488,16 @@ async def search_documents(
     current_user: User = Depends(require_knowledge_base_read),
 ):
     """按文件名搜索知识库文件（仅匹配文件名，不搜索文件内容）。"""
-    knowledge_base = await knowledge_base_manager.get_knowledge_base_info(kb_id)
+    knowledge_base = await knowledge_bases.get_knowledge_base_info(kb_id)
     if not knowledge_base:
         raise HTTPException(status_code=404, detail=f"知识库 {kb_id} 不存在或无权访问")
-    if not knowledge_base_manager.knowledge_base_type_supports_documents(knowledge_base.kb_type):
+    if not KnowledgeBaseFactory.supports_documents(knowledge_base.kb_type):
         kb_type = knowledge_base.kb_type.lower()
         raise HTTPException(status_code=400, detail=f"{knowledge_base.name or kb_type} 只支持检索，不支持文档搜索")
     normalized_query = (query or "").strip()
     if not normalized_query:
         return {"files": [], "total": 0, "offset": 0, "limit": limit, "has_more": False}
-    return await knowledge_base_manager.search_document_files(
+    return await documents.search_document_files(
         [{"kb_id": knowledge_base.kb_id, "name": knowledge_base.name}],
         query=normalized_query,
         offset=offset,
@@ -517,7 +518,7 @@ async def document_file_exists(
     if not normalized_filename:
         raise HTTPException(status_code=400, detail="filename is required")
     try:
-        exists = await knowledge_base_manager.document_file_exists(kb_id, normalized_filename)
+        exists = await documents.document_file_exists(kb_id, normalized_filename)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     return {"kb_id": kb_id, "filename": normalized_filename, "exists": exists}
@@ -532,7 +533,7 @@ async def add_documents(
     current_user: User = Depends(require_knowledge_base_manage),
 ):
     """添加文档到知识库（上传 -> 解析 -> 可选入库）"""
-    logger.debug(f"Add documents for kb_id {kb_id}: {items} {params=}")
+    logger.debug("Add documents for kb_id {}", kb_id)
     await _ensure_knowledge_base_supports_documents(kb_id, "文档添加/解析/入库")
 
     params = _ensure_document_params(params)
@@ -565,7 +566,7 @@ async def add_uploaded_documents(
     current_user: User = Depends(require_knowledge_base_manage),
 ):
     """将已上传的 MinIO 文件同步添加为知识库文档记录，不解析、不入库。"""
-    logger.debug(f"Add uploaded documents for kb_id {kb_id}: {payload.items} params={payload.params}")
+    logger.debug("Add uploaded documents for kb_id {}", kb_id)
     await _ensure_knowledge_base_supports_documents(kb_id, "文档添加")
 
     params = _ensure_document_params(payload.params)
@@ -604,7 +605,7 @@ async def parse_documents(
         file_ids = payload.file_ids
         params = payload.params
     file_ids = _validate_direct_document_action_file_ids(file_ids)
-    logger.debug(f"Parse documents for kb_id {kb_id}: {file_ids} {params=}")
+    logger.debug("Parse documents for kb_id {}", kb_id)
     kb_info = await _ensure_knowledge_base_supports_documents(kb_id, "文档解析")
     return await submit_document_action(
         kb_id=kb_id,
@@ -624,7 +625,7 @@ async def parse_pending_documents(
 ):
     """按状态手动触发全部待解析文档解析。"""
     params = (payload.params if payload else None) or {}
-    logger.debug(f"Parse pending documents for kb_id {kb_id}: {params=}")
+    logger.debug("Parse pending documents for kb_id {}", kb_id)
     kb_info = await _ensure_knowledge_base_supports_documents(kb_id, "文档解析")
     return await submit_pending_document_action(
         kb_id=kb_id,
@@ -645,7 +646,7 @@ async def index_documents(
     """手动触发文档入库（Indexing），支持更新参数"""
     file_ids = _validate_direct_document_action_file_ids(file_ids)
     params = params or {}
-    logger.debug(f"Index documents for kb_id {kb_id}: {file_ids} {params=}")
+    logger.debug("Index documents for kb_id {}", kb_id)
     kb_info = await _ensure_knowledge_base_supports_documents(kb_id, "文档入库")
     return await submit_document_action(
         kb_id=kb_id,
@@ -665,7 +666,7 @@ async def index_pending_documents(
 ):
     """按状态手动触发全部待入库文档入库。"""
     params = (payload.params if payload else None) or {}
-    logger.debug(f"Index pending documents for kb_id {kb_id}: {params=}")
+    logger.debug("Index pending documents for kb_id {}", kb_id)
     kb_info = await _ensure_knowledge_base_supports_documents(kb_id, "文档入库")
     return await submit_pending_document_action(
         kb_id=kb_id,
@@ -679,11 +680,11 @@ async def index_pending_documents(
 @knowledge.get("/knowledge-bases/{kb_id}/documents/{doc_id}")
 async def get_document_info(kb_id: str, doc_id: str, current_user: User = Depends(require_knowledge_base_read)):
     """获取文档详细信息（包含基本信息和内容信息）"""
-    logger.debug(f"GET document {doc_id} info in {kb_id}")
+    logger.debug("GET document {} info in {}", doc_id, kb_id)
     await _ensure_knowledge_base_supports_documents(kb_id, "文档查看")
 
     try:
-        info = await knowledge_base_manager.get_file_info(kb_id, doc_id)
+        info = await documents.get_file_info(kb_id, doc_id)
         return info
     except (HTTPException, DomainError):
         raise
@@ -697,11 +698,11 @@ async def get_document_info(kb_id: str, doc_id: str, current_user: User = Depend
 @knowledge.get("/knowledge-bases/{kb_id}/documents/{doc_id}/basic")
 async def get_document_basic_info(kb_id: str, doc_id: str, current_user: User = Depends(require_knowledge_base_read)):
     """获取文档基本信息（仅元数据）"""
-    logger.debug(f"GET document {doc_id} basic info in {kb_id}")
+    logger.debug("GET document {} basic info in {}", doc_id, kb_id)
     await _ensure_knowledge_base_supports_documents(kb_id, "文档查看")
 
     try:
-        info = await knowledge_base_manager.get_file_basic_info(kb_id, doc_id)
+        info = await documents.get_file_basic_info(kb_id, doc_id)
         return info
     except (HTTPException, DomainError):
         raise
@@ -753,11 +754,11 @@ async def save_document_markdown(
 @knowledge.get("/knowledge-bases/{kb_id}/documents/{doc_id}/content")
 async def get_document_content(kb_id: str, doc_id: str, current_user: User = Depends(require_knowledge_base_read)):
     """获取文档内容信息（chunks和lines）"""
-    logger.debug(f"GET document {doc_id} content in {kb_id}")
+    logger.debug("GET document {} content in {}", doc_id, kb_id)
     await _ensure_knowledge_base_supports_documents(kb_id, "文档查看")
 
     try:
-        info = await knowledge_base_manager.get_file_content(kb_id, doc_id)
+        info = await documents.get_file_content(kb_id, doc_id)
         info["lines"] = _strip_internal_graph_fields(info.get("lines", []))
         return info
     except (HTTPException, DomainError):
@@ -772,16 +773,19 @@ async def get_document_content(kb_id: str, doc_id: str, current_user: User = Dep
 @knowledge.delete("/knowledge-bases/{kb_id}/documents/batch")
 async def batch_delete_documents(kb_id: str, file_ids: list[str] = Body(...), current_user: User = Depends(require_knowledge_base_manage)):
     """批量删除文档或文件夹"""
-    await _ensure_knowledge_base_supports_documents(kb_id, "批量文档删除")
-    return await administration.batch_delete_documents(kb_id, file_ids)
+    try:
+        return await administration.batch_delete_documents(kb_id, file_ids)
+    except documents.UnsupportedDocumentOperation as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
 
 
 @knowledge.delete("/knowledge-bases/{kb_id}/documents/{doc_id}")
 async def delete_document(kb_id: str, doc_id: str, current_user: User = Depends(require_knowledge_base_manage)):
     """删除文档或文件夹"""
-    await _ensure_knowledge_base_supports_documents(kb_id, "文档删除")
     try:
         return await administration.delete_document(kb_id, doc_id)
+    except documents.UnsupportedDocumentOperation as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
     except ValueError as error:
         raise HTTPException(status_code=400, detail=f"删除文档失败: {error}") from error
 
@@ -838,13 +842,13 @@ async def get_kb_image(kb_id: str, object_path: str, current_user: User = Depend
 async def query_knowledge_base(
     kb_id: str,
     query: str = Body(...),
-    meta: dict = Body(...),
+    meta: dict = Body(default_factory=dict),
     current_user: User = Depends(require_knowledge_base_read),
 ):
     """查询知识库"""
-    logger.debug(f"Query knowledge base {kb_id}: {query}")
+    logger.debug("Query knowledge base {}", kb_id)
     try:
-        result = await knowledge_base_manager.aquery(query, kb_id=kb_id, **meta)
+        result = await query_with_overrides(kb_id, query, meta)
         return {"result": result, "status": "success"}
     except (HTTPException, DomainError):
         raise
@@ -857,13 +861,13 @@ async def query_knowledge_base(
 async def query_test(
     kb_id: str,
     query: str = Body(...),
-    meta: dict = Body(...),
+    meta: dict = Body(default_factory=dict),
     current_user: User = Depends(require_knowledge_base_read),
 ):
     """测试查询知识库"""
-    logger.debug(f"Query test in {kb_id}: {query}")
+    logger.debug("Query test in {}", kb_id)
     try:
-        result = await knowledge_base_manager.aquery(query, kb_id=kb_id, **meta)
+        result = await query_with_overrides(kb_id, query, meta)
         return result
     except (HTTPException, DomainError):
         raise
@@ -880,9 +884,9 @@ async def update_knowledge_base_query_params(
 ):
     """更新知识库查询参数配置"""
     try:
-        await knowledge_base_manager.update_kb_query_params(kb_id, params)
+        await knowledge_bases.update_kb_query_params(kb_id, params)
 
-        logger.info(f"更新知识库 {kb_id} 查询参数: {params}")
+        logger.info("更新知识库 {} 查询参数", kb_id)
 
         return {"message": "success", "data": params}
 
@@ -953,8 +957,9 @@ async def create_folder(
 ):
     """创建文件夹"""
     try:
-        await _ensure_knowledge_base_supports_documents(kb_id, "文件夹创建")
-        return await knowledge_base_manager.create_folder(kb_id, folder_name, parent_id, current_user.uid)
+        return await knowledge_directories.create_folder(kb_id, folder_name, parent_id, current_user.uid)
+    except documents.UnsupportedDocumentOperation as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
     except (HTTPException, DomainError):
         raise
     except Exception as e:
@@ -971,8 +976,7 @@ async def rename_folder(
 ):
     """重命名真实文件夹。"""
     try:
-        await _ensure_knowledge_base_supports_documents(kb_id, "文件夹重命名")
-        return await knowledge_base_manager.rename_folder(kb_id, folder_id, folder_name)
+        return await knowledge_directories.rename_folder(kb_id, folder_id, folder_name)
     except (HTTPException, DomainError):
         raise
     except ValueError as e:
@@ -990,10 +994,9 @@ async def move_document(
     current_user: User = Depends(require_knowledge_base_manage),
 ):
     """移动文件或文件夹"""
-    logger.debug(f"Move document {doc_id} to {request.new_parent_id} in {kb_id}")
+    logger.debug("Move document {} in {}", doc_id, kb_id)
     try:
-        await _ensure_knowledge_base_supports_documents(kb_id, "文件移动")
-        return await knowledge_base_manager.move_file(kb_id, doc_id, request.new_parent_id)
+        return await knowledge_directories.move_file(kb_id, doc_id, request.new_parent_id)
     except (HTTPException, DomainError):
         raise
     except ValueError as e:
@@ -1010,7 +1013,7 @@ async def fetch_url(
     current_user: User = Depends(require_knowledge_base_manage_permission),
 ):
     """抓取 URL 内容并上传到 MinIO。"""
-    logger.debug(f"Fetching URL: {url} for kb_id: {kb_id}")
+    logger.debug("Fetching URL for kb_id {}", kb_id)
     try:
         await _require_manage_permission_if_kb_id(kb_id, current_user)
         # 1. 下载内容 (包含白名单校验、大小限制、类型检查)
@@ -1082,7 +1085,7 @@ async def upload_file(
         await _require_manage_permission_if_kb_id(kb_id, current_user)
         await _ensure_knowledge_base_supports_documents(kb_id, "文档上传")
 
-    logger.debug(f"Received upload file with filename: {file.filename}")
+    logger.debug("Received upload file")
 
     ext = os.path.splitext(file.filename)[1].lower()
 
@@ -1118,7 +1121,7 @@ async def get_supported_file_types(current_user: User = Depends(require_knowledg
 async def get_knowledge_base_types(current_user: User = Depends(require_knowledge_base_read_permission)):
     """获取支持的知识库类型"""
     try:
-        kb_types = knowledge_base_manager.get_supported_kb_types()
+        kb_types = KnowledgeBaseFactory.get_available_types()
         return {"kb_types": kb_types, "message": "success"}
     except HTTPException:
         raise
@@ -1137,7 +1140,7 @@ async def get_knowledge_chunk_presets(current_user: User = Depends(require_knowl
 async def get_knowledge_base_statistics(current_user: User = Depends(require_knowledge_base_manage_permission)):
     """获取知识库统计信息"""
     try:
-        stats = await knowledge_base_manager.get_statistics(current_user)
+        stats = await knowledge_statistics.get_statistics()
         return {"stats": stats, "message": "success"}
     except HTTPException:
         raise
@@ -1200,7 +1203,7 @@ async def _require_manage_permission_if_kb_id(kb_id: str | None, current_user: U
 
 
 async def _ensure_knowledge_base_supports_documents(kb_id: str, operation: str) -> dict:
-    kb_info, supports_documents = await knowledge_base_manager.get_knowledge_base_document_support(kb_id)
+    kb_info, supports_documents = await documents.get_knowledge_base_document_support(kb_id)
     if not kb_info:
         raise HTTPException(status_code=404, detail=f"知识库 {kb_id} 不存在")
     kb_type = kb_info.kb_type.lower()

@@ -9,17 +9,18 @@ import os
 import tempfile
 from pathlib import Path, PurePosixPath
 
-from yuxi.infrastructure.file_preview import detect_preview_type, preview_too_large
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from yuxi.infrastructure.file_preview import detect_preview_type, prepare_file_preview, preview_too_large
 from yuxi.infrastructure.filesystem import await_io
-from yuxi.infrastructure.office_conversion import OfficeConversionError
 from yuxi.modules.identity.models import User
 from yuxi.modules.workspace.errors import FileTransferLimitError
 from yuxi.modules.workspace.filesystem import Workspace
 from yuxi.modules.workspace.paths import ensure_user_workspace, normalize_workspace_scope, validate_directory_name
-from yuxi.modules.workspace.preview import preview_workspace_file
-from yuxi.modules.workspace.repositories.projects import ProjectRepository
-from yuxi.modules.workspace.runtime_paths import runtime_workspace_path
+from yuxi.modules.workspace.repositories.recent_files import recent_file_opens, record_file_open
+from yuxi.modules.workspace.runtime_paths import is_conversation_archive_path, runtime_workspace_path
 from yuxi.modules.workspace.services.file_entries import file_entry, sort_file_entries
+from yuxi.modules.workspace.services.quota import require_upload_capacity
 from yuxi.shared.errors import (
     ContentTooLargeError,
     DomainError,
@@ -71,11 +72,13 @@ async def list_workspace_tree(
     path: str,
     recursive: bool = False,
     files_only: bool = False,
-    include_unbound_project_dirs: bool = False,
     current_user: User,
-    db,
 ) -> dict:
-    """列出个人工作区目录树，默认隐藏未归属可选 Project 的 projects 子树。"""
+    """列出个人工作区目录树；projects 下展示全部实际文件（含会话自动创建的 Workdir）。
+
+    项目是否可选、是否绑定由项目选择器接口负责，展示不再按绑定状态过滤，
+    上传/新建/保存产物成功后必然可见（issue #1184）。
+    """
     backend = _workspace_backend(current_user)
     workspace_path = _workspace_path(path)
     try:
@@ -101,8 +104,6 @@ async def list_workspace_tree(
         raise InvalidOperationError("当前路径不是目录") from exc
     except PermissionError as exc:
         raise PermissionDeniedError("Access denied") from exc
-    if not include_unbound_project_dirs:
-        entries = await _filter_project_tree_entries(entries, uid=str(current_user.uid), db=db)
     return {"entries": entries}
 
 
@@ -127,7 +128,40 @@ async def read_workspace_file_bytes(*, path: str, current_user: User) -> tuple[s
     return PurePosixPath(workspace_path).name, content
 
 
-async def read_workspace_file_content(*, path: str, current_user: User) -> dict | PreviewResult:
+async def list_recent_workspace_files(*, current_user: User, db: AsyncSession) -> dict:
+    """按打开顺序返回仍可访问的个人文件，并从文件系统读取当前属性。"""
+    history = await recent_file_opens(db, str(current_user.uid))
+    if not history:
+        return {"entries": []}
+
+    backend = _workspace_backend(current_user)
+    entries = []
+    for opened in history:
+        path = opened["path"]
+        try:
+            item = await asyncio.to_thread(backend.stat_readable_file, path)
+        except (FileNotFoundError, NotADirectoryError, IsADirectoryError, PermissionError, ValueError):
+            continue
+        entries.append({**_entry_from_metadata(path, item), "opened_at": opened["opened_at"]})
+    return {"entries": entries}
+
+
+async def open_workspace_file(*, path: str, current_user: User, db: AsyncSession) -> dict | PreviewResult:
+    """成功生成个人文件预览后，提交用户主动打开的记录。"""
+    # PurePosixPath 保留双前导斜杠，但 Workspace 将两个拼写解析到同一个文件。
+    workspace_path = "/" + _workspace_path(path).lstrip("/")
+    result = await read_workspace_file_content(path=workspace_path, current_user=current_user)
+    if isinstance(result, PreviewResult) and result.supported:
+        await record_file_open(db, str(current_user.uid), workspace_path)
+        await db.commit()
+    return result
+
+
+async def read_workspace_file_content(
+    *,
+    path: str,
+    current_user: User,
+) -> dict | PreviewResult:
     """读取工作区文件并渲染预览；超出预览预算时返回不支持结果而不是抛错。"""
     backend = _workspace_backend(current_user)
     workspace_path = _workspace_path(path)
@@ -146,14 +180,7 @@ async def read_workspace_file_content(*, path: str, current_user: User) -> dict 
     except (PermissionError, NotADirectoryError, ValueError) as exc:
         raise PermissionDeniedError("Access denied") from exc
 
-    try:
-        return await preview_workspace_file(
-            path,
-            raw_content,
-            office_cache_key=f"workspace:{current_user.uid}:{workspace_path}",
-        )
-    except OfficeConversionError as exc:
-        raise InvalidOperationError(str(exc)) from exc
+    return prepare_file_preview(path, raw_content)
 
 
 async def write_workspace_file_content(*, path: str, content: str, current_user: User) -> dict:
@@ -201,11 +228,16 @@ async def write_workspace_file_content(*, path: str, content: str, current_user:
 
 
 async def delete_workspace_path(*, path: str, current_user: User) -> dict:
-    """删除工作区内的文件或目录，根目录不可删除。"""
+    """删除工作区内的文件或目录，保护工作区根和直接访问的会话压缩留档。"""
     backend = _workspace_backend(current_user)
     workspace_path = _workspace_path(path)
     if workspace_path == WORKSPACE_SCOPE_ROOT:
         raise InvalidOperationError("工作区根目录不允许删除")
+    if is_conversation_archive_path(workspace_path):
+        raise InvalidOperationError(
+            "该路径是会话压缩留档，删除后无法恢复本会话的历史摘要",
+            code="conversation_archive_protected",
+        )
 
     try:
         await asyncio.to_thread(
@@ -251,6 +283,7 @@ async def upload_workspace_files(
     files: list[FileInput],
     relative_paths: list[str] | None = None,
     current_user: User,
+    db: AsyncSession,
 ) -> dict:
     """把借用的文件流写入用户工作区，失败时撤销本批次已写入文件。"""
     if not files:
@@ -260,6 +293,7 @@ async def upload_workspace_files(
     if relative_paths is not None and len(relative_paths) != len(files):
         raise InvalidInputError("相对路径数量与文件数量不一致")
 
+    await require_upload_capacity(db, str(current_user.uid))
     backend = _workspace_backend(current_user)
     parent = _workspace_path(parent_path)
     try:
@@ -429,26 +463,6 @@ def _list_workspace_directory(
         if not files_only or not child["is_dir"]:
             entries.append(_entry_from_metadata(child_path, child))
     return sort_file_entries(entries)
-
-
-async def _filter_project_tree_entries(entries: list[dict], *, uid: str, db) -> list[dict]:
-    """隐藏未归属 selectable Project 的 projects 子树。"""
-    entries_with_paths = [(entry, PurePosixPath(str(entry.get("path") or "/").strip("/"))) for entry in entries]
-    if not any(path.parts[:1] == ("projects",) and path.as_posix() != "projects" for _, path in entries_with_paths):
-        return entries
-
-    visible_paths = await ProjectRepository(db).list_selectable_workdir_paths_for_user(uid)
-    selected_project_paths = [PurePosixPath(path) for path in visible_paths if PurePosixPath(path).parts[:1] == ("projects",)]
-
-    def is_visible(candidate: PurePosixPath) -> bool:
-        if candidate.parts[:1] != ("projects",) or candidate.as_posix() == "projects":
-            return True
-        return any(
-            candidate == selected or candidate.is_relative_to(selected) or selected.is_relative_to(candidate)
-            for selected in selected_project_paths
-        )
-
-    return [entry for entry, path in entries_with_paths if is_visible(path)]
 
 
 def _plan_upload_targets(

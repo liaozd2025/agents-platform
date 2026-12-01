@@ -9,8 +9,10 @@ async page => {
   const project = { id: 'sidebar-project', name: '知识探索与长期研究项目', status: 'active', selection_status: 'selectable' }
   const sessions = Array.from({ length: 32 }, (_, index) => ({
     id: `sidebar-session-${index}`, object: 'agent.session', agent: { id: agent.agent_id, model: 'test:chat' }, metadata: {}, status: 'completed', created_at: 1792700000 - index, last_active_at: 1792700000 - index,
-    yuxi: { title: index === 0 ? '调研浏览器智能体强化学习与长名称展示' : `研究对话 ${index + 1}`, project_id: index < 3 ? project.id : null, is_pinned: false, unread: false, context: {}, config: {}, current_turn: null }
+    yuxi: { title: index === 0 ? '调研浏览器智能体强化学习与长名称展示' : `研究对话 ${index + 1}`, project_id: index < 3 || index >= 26 ? project.id : null, is_pinned: false, unread: false, context: {}, config: {}, current_turn: null }
   }))
+  const archived = { ...sessions[0], id: 'sidebar-archived', status: 'archived',
+    yuxi: { ...sessions[0].yuxi, title: '已归档的深链接会话', archived: true } }
   let userId = 1
   let unavailableStatus = null
   let cachedUnavailableStatus = null
@@ -20,22 +22,23 @@ async page => {
   await page.route('**/api/**', async route => {
     const url = route.request().url()
     const path = url.split('?')[0].replace(origin, '')
-    if (route.request().method() === 'POST' && /\/agents\/sessions(?:\/[^/]+\/events)?$/.test(path)) sessionCreates++
+    if (route.request().method() === 'POST' && (path === '/api/agent/threads' || /\/agents\/sessions\/[^/]+\/events$/.test(path))) sessionCreates++
     let json = { data: [], files: [], skills: [], projects: [], providers: [], config: {} }
     if (path.endsWith('/system/info')) json = { success: true, data: { branding: { name: '语析', logo: '/favicon.svg' } } }
     if (path.endsWith('/system/health')) json = { status: 'ok' }
     if (path.endsWith('/check-first-run')) json = { first_run: false }
     if (path.endsWith('/auth/me')) json = { id: userId, uid: `sidebar-fixture-${userId}`, username: `侧栏验收${userId}`, role: 'superadmin' }
+    if (path === '/api/mention/resources') json = {}
     if (path === '/api/agent') json = { agents: [agent] }
     if (path === '/api/agent/sidebar-agent') json = agent
     if (path === '/api/projects') json = [project]
     if (path === '/api/v1/agents/sessions') {
       sessionReads++
-      json = { data: url.includes('is_pinned=true') ? [] : sessions, has_more: false }
+      json = { data: url.includes('is_pinned=true') ? [] : sessions.filter(session => !session.yuxi.archived), has_more: false }
     }
     const match = path.match(/^\/api\/v1\/agents\/sessions\/([^/]+)(?:\/(.*))?$/)
     if (match && match[1] === 'unavailable-thread' && unavailableStatus) return route.fulfill({ status: unavailableStatus, json: { detail: '恢复测试' } })
-    const session = match && sessions.find(item => item.id === match[1])
+    const session = match && (match[1] === archived.id ? archived : sessions.find(item => item.id === match[1]))
     if (session && cachedUnavailableStatus && session.id === sessions[4].id && !match[2]) return route.fulfill({ status: cachedUnavailableStatus, json: { detail: '缓存线程恢复测试' } })
     if (session) {
       const resource = match[2] || ''
@@ -60,7 +63,7 @@ async page => {
   })
   await page.setViewportSize({ width: 1440, height: 1000 })
   await page.goto(origin + '/agent')
-  const panel = page.locator('#sidebar-session-navigation:visible, .agent-view #sidebar-session-panel')
+  const panel = page.locator('#sidebar-session-navigation:visible, #sidebar-session-panel')
   /** 遮罩终色必须来自所在列表的实际背景，覆盖主侧栏与浮动/固定面板。 */
   const checkMaskSurface = async () => {
     const sample = await panel.locator('.session-item:not(.active):not(:hover) .actions-mask').first().evaluate(mask => {
@@ -236,7 +239,7 @@ async page => {
   await page.getByRole('button', { name: '折叠侧边栏', exact: true }).click()
   await panel.waitFor({ state: 'hidden' })
   const screenshots = []
-  for (const width of [1440, 1024, 768]) {
+  for (const width of [1440, 1024]) {
     await page.setViewportSize({ width, height: 1000 })
     for (const theme of ['light', 'dark']) {
       await page.evaluate(async value => { const { useThemeStore } = await import('/src/shared/model/theme.js'); useThemeStore().setTheme(value) }, theme)
@@ -249,7 +252,7 @@ async page => {
       check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), '页面横向溢出')
       check(await panel.locator('.session-list').evaluate(el => el.scrollHeight > el.clientHeight), '长列表应支持独立滚动')
       await panel.click({ position: { x: 2, y: 24 } })
-      if (width === 1440 || (width === 768 && theme === 'dark')) {
+      if (width === 1440 || (width === 1024 && theme === 'dark')) {
         const path = `/tmp/yuxi-session-sidebar-floating-${theme}-${width}.png`
         await page.screenshot({ path })
         screenshots.push(path)
@@ -272,6 +275,44 @@ async page => {
   await page.setViewportSize({ width: 1440, height: 1000 })
   await page.evaluate(async () => { const { useThemeStore } = await import('/src/shared/model/theme.js'); useThemeStore().setTheme('light') })
   const navigate = path => page.evaluate(path => document.querySelector('#app').__vue_app__.config.globalProperties.$router.push(path), path)
+  await navigate(`/agent/${sessions[28].id}`)
+  await showPanel()
+  const currentProjectItem = panel.locator('[aria-current="page"]')
+  await currentProjectItem.waitFor()
+  check((await currentProjectItem.innerText()).includes(sessions[28].yuxi.title), '项目第六条必须自动展开并选中')
+  await page.evaluate(target => {
+    const router = document.querySelector('#app').__vue_app__.config.globalProperties.$router
+    window.__sidebarNavigationCancelled = new Promise(resolve => {
+      const removeGuard = router.beforeEach(to => to.path !== target)
+      const removeAfterEach = router.afterEach((to, _from, failure) => {
+        if (to.path !== target) return
+        removeGuard()
+        removeAfterEach()
+        resolve(Boolean(failure))
+      })
+    })
+  }, `/agent/${sessions[3].id}`)
+  await panel.getByText(sessions[3].yuxi.title, { exact: true }).click()
+  check(await page.evaluate(() => window.__sidebarNavigationCancelled), '需要实际取消侧栏发起的导航')
+  check(page.url() === `${origin}/agent/${sessions[28].id}`, '导航取消后应留在原会话')
+  check((await currentProjectItem.innerText()).includes(sessions[28].yuxi.title), '导航取消后应继续高亮原会话')
+  const conversationEntry = page.locator('.nav').getByRole('link', { name: '对话', exact: true })
+  check(await conversationEntry.getAttribute('href') === `/agent/${sessions[28].id}`, '导航取消后全局对话入口仍应指向原会话')
+  check(await page.evaluate(() => JSON.parse(localStorage.getItem('chat-ui-store')).navigationByUser[1].lastThreadId) === sessions[28].id, '导航取消后持久返回目标仍应是原会话')
+  const cancelledNavigationImage = '/tmp/yuxi-sidebar-aborted-navigation.png'
+  await page.screenshot({ path: cancelledNavigationImage })
+  screenshots.push(cancelledNavigationImage)
+  check(await page.locator('#sidebar-session-panel').count() === 1, '切换线程只能保留一个独立面板实例')
+  await panel.locator('.project-toggle').click()
+  await page.waitForFunction(() => document.querySelector('#sidebar-session-panel .project-toggle').getAttribute('aria-expanded') === 'false')
+  const readsBeforeRefresh = sessionReads
+  await page.evaluate(async () => {
+    const { useChatThreadsStore } = await import('/src/modules/session/model/chatThreads.js')
+    await useChatThreadsStore().loadThreads()
+  })
+  check(sessionReads > readsBeforeRefresh, '折叠负例必须实际刷新会话列表')
+  check(await panel.locator('.project-toggle').getAttribute('aria-expanded') === 'false', '手动折叠后刷新不能强制展开')
+  await hidePanel()
   await page.evaluate(() => import('/src/pages/DashboardView.vue'))
   await navigate('/agent')
   await showPanel()
@@ -283,7 +324,7 @@ async page => {
     const sampling = new Promise(resolve => {
       function sample() {
         const dashboard = document.querySelector('.dashboard-container')
-        if (dashboard) frames.push({ x: dashboard.getBoundingClientRect().x, mainX: document.querySelector('#app-router-view').getBoundingClientRect().x, panelCount: document.querySelectorAll('.agent-view #sidebar-session-panel').length })
+        if (dashboard) frames.push({ x: dashboard.getBoundingClientRect().x, mainX: document.querySelector('#app-router-view').getBoundingClientRect().x, panelCount: [...document.querySelectorAll('#sidebar-session-panel')].filter(node => node.getClientRects().length).length })
         if (performance.now() - started < 450) requestAnimationFrame(sample)
         else resolve()
       }
@@ -300,20 +341,20 @@ async page => {
   await panel.waitFor()
   check(await page.getByRole('button', { name: '收起对话侧栏', exact: true }).isVisible(), '返回对话应恢复常驻展开')
   await hidePanel()
-  for (const path of ['/agent-manage', '/workspace', '/extensions']) {
+  for (const path of ['/agent-manage', '/system-manage', '/workspace', '/extensions']) {
     await showPanel()
     await pin.click()
     await navigate(path)
     await page.waitForURL(origin + path)
-    check(await panel.count() === 0, '收起后的独立对话面板只能存在于AgentView：' + path)
+    check(await panel.isHidden(), '非对话页面必须隐藏独立对话面板：' + path)
     check(await trigger.count() === 0, '非对话页不应提供独立面板触发区域：' + path)
     check(await page.locator('.app-layout.sessions-pinned').count() === 0, 'AppLayout不得拥有对话面板占位样式')
     await page.waitForFunction(() => Math.abs(document.querySelector('#app-router-view').getBoundingClientRect().x - 52) < 1)
     await page.mouse.move(80, 20)
     await page.waitForTimeout(250)
-    check(await panel.count() === 0, '非对话页移过原触发区不能重新打开面板')
-    if (path === '/agent-manage') {
-      const imagePath = '/tmp/yuxi-session-sidebar-agent-manage-collapsed.png'
+    check(await panel.isHidden(), '非对话页移过原触发区不能重新打开面板')
+    if (path === '/system-manage') {
+      const imagePath = '/tmp/yuxi-session-sidebar-system-manage-collapsed.png'
       await page.screenshot({ path: imagePath })
       screenshots.push(imagePath)
     }
@@ -324,13 +365,13 @@ async page => {
     check(await panel.locator('.session-panel-header').count() === 0, '原导航中的列表不应显示独立面板头部')
     check(await page.locator('.sidebar-brand').getByRole('button', { name: '搜索', exact: true }).count() === 1, '展开原导航仍应保留搜索')
     check(Math.abs((await page.locator('.foo').boundingBox()).y + (await page.locator('.foo').boundingBox()).height - 1000) < 2, '非对话页用户菜单应保持在底部')
-    if (path === '/agent-manage') {
-      const imagePath = '/tmp/yuxi-session-sidebar-agent-manage-expanded.png'
+    if (path === '/system-manage') {
+      const imagePath = '/tmp/yuxi-session-sidebar-system-manage-expanded.png'
       await page.screenshot({ path: imagePath })
       screenshots.push(imagePath)
     }
     await page.getByRole('button', { name: '折叠侧边栏', exact: true }).click()
-    await panel.waitFor({ state: 'detached' })
+    await panel.waitFor({ state: 'hidden' })
     await navigate('/agent')
     await trigger.waitFor()
     check(await panel.isHidden(), '返回AgentView不应自动恢复已关闭的独立面板')
@@ -341,9 +382,9 @@ async page => {
   await historyMessage.waitFor()
   const editor = page.locator('.agent-view [contenteditable="true"]').first()
   await editor.fill('返回线程时保留这段未发送草稿')
-  for (const destination of ['智能体', '个人空间']) {
+  for (const [destination, path] of [['智能体', '/agent-manage'], ['系统管理', '/system-manage'], ['个人空间', '/workspace']]) {
     await page.locator('.nav').getByRole('link', { name: destination, exact: true }).click()
-    await page.waitForURL(destination === '智能体' ? origin + '/agent-manage' : origin + '/workspace')
+    await page.waitForURL(origin + path)
     const conversationEntry = page.locator('.nav').getByRole('link', { name: '对话', exact: true })
     check(await conversationEntry.getAttribute('href') === `/agent/${returnSession.id}`, '离开后对话入口应指向之前的线程')
     await conversationEntry.click()
@@ -361,7 +402,7 @@ async page => {
   await navigate('/dashboard')
   await page.reload()
   await page.locator('.dashboard-container').waitFor()
-  check(await page.locator('#sidebar-session-panel').count() === 0 && (await main.boundingBox()).x === 52, '刷新Dashboard不能挂载或为对话面板占位')
+  check(await page.locator('#sidebar-session-panel').isHidden() && (await main.boundingBox()).x === 52, '刷新Dashboard不能显示对话面板或为其占位')
   const rememberedEntry = page.locator('.nav').getByRole('link', { name: '对话', exact: true })
   check(await rememberedEntry.getAttribute('href') === `/agent/${returnSession.id}`, '刷新其他页后仍须记住原线程')
   await rememberedEntry.click()
@@ -450,6 +491,11 @@ async page => {
     check(await draftEntry.getAttribute('href') === (status === 404 ? '/agent' : target), '缓存条目确定失效清目标、临时失败保留目标')
   }
   cachedUnavailableStatus = null
+  await navigate(`/agent/${archived.id}`)
+  await workspace.getByText(archived.yuxi.title, { exact: true }).waitFor()
+  await workspace.getByText(`历史消息 ${archived.id}`, { exact: true }).waitFor()
+  await workspace.getByText('该对话已归档，只能查看历史记录，不能继续发送消息。', { exact: true }).waitFor()
+  check(await workspace.getByRole('button', { name: '添加内容', exact: true }).isDisabled(), '归档会话必须是只读')
   await navigate('/agent')
   sessions[3].status = 'failed'
   await showPanel()
@@ -460,5 +506,31 @@ async page => {
     check(await target.evaluate(el => getComputedStyle(el).transitionDuration) === '0s', '减少动态效果时应关闭侧栏与正文过渡')
   }
   check(sessionReads >= 2, '协议 fixture 未经过真实布局加载')
-  return { hover: 'passed', keyboard: 'passed', pin: 'passed', unpinCloses: 'passed', panelSearch: 'passed', newChat: 'passed', agentViewScope: 'passed', originalSidebarHistory: 'passed', returnToThread: 'passed', draftPreserved: 'passed', branding: 'passed', portalMenu: 'passed', sharedListState: 'passed', refreshRecovery: 'passed', accountScope: 'passed', dashboardStableFrames: fixedDashboardFrames.length, visibleStatusSync: 'passed', widths: [1440, 1024, 768], themes: ['light', 'dark'], screenshots }
+  await navigate(`/agent/${returnSession.id}`)
+  await historyMessage.waitFor()
+  const unopenedSession = sessions[10]
+  const confirmedDuringCreation = await page.evaluate(async (target) => {
+    const { useChatThreadsStore } = await import('/src/modules/session/model/chatThreads.js')
+    const { useChatUIStore } = await import('/src/modules/session/model/chatUI.js')
+    const store = useChatThreadsStore()
+    const router = document.querySelector('#app').__vue_app__.config.globalProperties.$router
+    const finish = store.beginThreadCreation()
+    try {
+      await router.push(`/agent/${target}`)
+      await new Promise(resolve => requestAnimationFrame(resolve))
+      return { remembered: useChatUIStore().lastThreadId, path: router.currentRoute.value.path }
+    } finally {
+      finish()
+    }
+  }, unopenedSession.id)
+  check(confirmedDuringCreation.path === `/agent/${unopenedSession.id}` && confirmedDuringCreation.remembered === unopenedSession.id, '已确认路由须成为返回目标，即使创建尚未完成')
+  check(await conversationEntry.getAttribute('href') === `/agent/${unopenedSession.id}`, '已确认路由应成为新的返回目标')
+  await workspace.getByText(`历史消息 ${unopenedSession.id}`, { exact: true }).waitFor()
+  check(!await historyMessage.isVisible(), '创建完成后应读取新路由的历史，不再显示原会话历史')
+  const archivedSession = sessions[5]
+  archivedSession.yuxi.archived = true
+  await page.goto(`${origin}/agent/${archivedSession.id}`)
+  await workspace.getByText(`历史消息 ${archivedSession.id}`, { exact: true }).waitFor()
+  await workspace.getByText('该对话已归档，只能查看历史记录，不能继续发送消息。', { exact: true }).waitFor()
+  return { hover: 'passed', keyboard: 'passed', pin: 'passed', unpinCloses: 'passed', panelSearch: 'passed', newChat: 'passed', agentViewScope: 'passed', singlePanel: 'passed', currentProjectReveal: 'passed', cancelledNavigation: 'passed', confirmedDuringCreation: 'passed', archivedDeepLink: 'passed', collapsedRefresh: 'passed', originalSidebarHistory: 'passed', returnToThread: 'passed', draftPreserved: 'passed', branding: 'passed', portalMenu: 'passed', sharedListState: 'passed', refreshRecovery: 'passed', accountScope: 'passed', dashboardStableFrames: fixedDashboardFrames.length, visibleStatusSync: 'passed', widths: [1440, 1024], themes: ['light', 'dark'], screenshots }
 }

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from abc import abstractmethod
+from abc import ABC, abstractmethod
 from contextlib import aclosing
 from dataclasses import dataclass
 from typing import Any
@@ -38,7 +38,7 @@ def _recursion_limit_from_context(context: BaseContext, default: int) -> int:
     return int(value) if isinstance(value, int) and value > 0 else default
 
 
-class BaseAgent:
+class BaseAgent(ABC):
     """
     定义一个基础 Agent 供 各类 graph 继承
     """
@@ -58,6 +58,7 @@ class BaseAgent:
         can_manage: bool = False,
         db=None,
         user=None,
+        agent_id: int | None = None,
     ):
         # metadata 固定在代码中，由各 Agent 的类属性提供
         metadata = self.load_metadata()
@@ -65,8 +66,12 @@ class BaseAgent:
         if include_configurable_items:
             configurable_items = self.context_schema.get_configurable_items(can_manage=can_manage)
             if db is not None and user is not None:
-                resource_fields = {item["kind"] for item in configurable_items.values() if item.get("supports_all")}
-                resource_options = await resolve_agent_resource_options(resource_fields, db=db, user=user)
+                resource_fields = {
+                    item["kind"]
+                    for item in configurable_items.values()
+                    if item.get("kind") in self.context_schema.get_resource_fields().values()
+                }
+                resource_options = await resolve_agent_resource_options(resource_fields, db=db, user=user, agent_id=agent_id)
                 for item in configurable_items.values():
                     if item.get("kind") in resource_options:
                         item["options"] = resource_options[item["kind"]]
@@ -101,7 +106,11 @@ class BaseAgent:
         if callbacks:
             input_config["callbacks"] = list(callbacks)
         if metadata:
-            input_config["metadata"] = dict(metadata)
+            graph_metadata = dict(metadata)
+            # LangGraph 的 run_id 用于图流重连，业务身份不能占用该保留字段。
+            if "run_id" in graph_metadata:
+                graph_metadata["yuxi_run_id"] = graph_metadata.pop("run_id")
+            input_config["metadata"] = graph_metadata
         if tags:
             input_config["tags"] = list(tags)
         if run_name:

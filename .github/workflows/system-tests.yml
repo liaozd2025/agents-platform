@@ -126,11 +126,14 @@ jobs:
               test/integration/api/test_background_jobs_router.py::test_enqueue_document_creates_job \
               test/integration/api/test_knowledge_upload_staging.py \
               test/integration/api/test_knowledge_directory_imports.py \
+              test/integration/api/test_knowledge_document_list_sort.py \
               test/integration/api/test_knowledge_file_summary.py \
               test/integration/api/test_graph_build_status.py -q
       - name: Verify document rollback projections and recovery
         run: |
           docker compose exec -T api uv run --no-sync --no-dev pytest --junitxml=test/ci-reports/system-05.xml --durations=20 \
+            test/integration/graphs/test_file_subgraph.py \
+            test/integration/graphs/test_seed_subgraph.py \
             test/integration/graphs/test_file_graph_clear.py \
             test/integration/services/test_knowledge_document_resets.py -q
       - name: Verify Milvus 3 text retrieval through worker
@@ -243,7 +246,7 @@ jobs:
         run: docker compose down -v
 
   # 生命周期批次其余文件与经 worker 执行的模型驱动 E2E 共用一拓扑；
-  # 全部步骤依赖共享模型重放，重放启动后不再重建 api 容器。
+  # 共享模型重放的用例先完成，最后在小配额配置下运行自带重放的 Workspace 测试。
   lifecycle-worker-e2e:
     name: 生命周期与 worker E2E
     runs-on: ubuntu-24.04
@@ -309,6 +312,10 @@ jobs:
         run: docker compose exec -T -e E2E_USERNAME -e E2E_PASSWORD api uv run --no-sync --no-dev pytest --junitxml=test/ci-reports/system-20.xml --durations=20 test/e2e/test_knowledge_mcp_agent.py -q
       - name: Verify container Agent execution and steer cleanup through HTTP and worker
         run: docker compose exec -T -e E2E_USERNAME -e E2E_PASSWORD -e CONTAINER_E2E_REPLAY_URL_TEMPLATE api uv run --no-sync --no-dev pytest --junitxml=test/ci-reports/system-31.xml --durations=20 test/e2e/test_container_agent_execution_e2e.py -q
+      - name: Verify Workspace soft quota and FIFO recovery on a small isolated volume budget
+        run: |
+          WORKSPACE_QUOTA_BYTES=4194304 docker compose up -d --no-deps --force-recreate --wait api worker
+          docker compose exec -T -e E2E_USERNAME -e E2E_PASSWORD -e E2E_WORKSPACE_QUOTA_BYTES=4194304 api uv run --no-sync --no-dev pytest --junitxml=test/ci-reports/workspace-quota.xml test/e2e/test_workspace_soft_quota.py -q
       - name: Make container test reports readable
         if: always()
         run: sudo chown -R "$(id -u):$(id -g)" backend/test/ci-reports
@@ -466,9 +473,15 @@ jobs:
           exit 1
       - name: Verify readiness API
         run: docker compose exec -T api uv run --no-sync --no-dev pytest --junitxml=test/ci-reports/system-07.xml --durations=20 test/integration/api/test_system_router_api.py::test_health_endpoint_is_public test/integration/api/test_system_router_api.py::test_readiness_endpoint_proves_core_runtime_dependencies test/integration/api/test_system_router_api.py::test_discovery_and_openapi_declare_full_knowledge_capabilities -q
-      - name: Verify attachment HTTP and object contract
+      - name: Verify attachment, workspace overview and Office preview HTTP contracts
         timeout-minutes: 3
-        run: docker compose exec -T -e TEST_USERNAME="$E2E_USERNAME" -e TEST_PASSWORD="$E2E_PASSWORD" api uv run --no-sync --no-dev pytest --junitxml=test/ci-reports/system-08.xml --durations=20 test/integration/api/test_chat_router.py::test_thread_artifact_uses_image_signature_for_content_type test/integration/api/test_public_agent_files.py -q
+        run: |
+          docker compose exec -T -e TEST_USERNAME="$E2E_USERNAME" -e TEST_PASSWORD="$E2E_PASSWORD" api \
+            uv run --no-sync --no-dev pytest --junitxml=test/ci-reports/system-08.xml --durations=20 \
+              test/integration/api/test_chat_router.py::test_thread_artifact_uses_image_signature_for_content_type \
+              test/integration/api/test_chat_router.py::test_public_office_artifact_preview_returns_original_file \
+              test/integration/api/test_workspace_preview_api.py test/integration/api/test_public_agent_files.py \
+              test/integration/api/test_workspace_recent_files_api.py test/integration/api/test_recent_presented_artifacts.py -q
       - name: Verify MCP management connection contract
         run: docker compose exec -T -e TEST_USERNAME="$E2E_USERNAME" -e TEST_PASSWORD="$E2E_PASSWORD" api uv run --no-sync --no-dev pytest --junitxml=test/ci-reports/system-10.xml --durations=20 test/integration/api/test_mcp_router.py -q
       - name: Verify knowledge MCP authentication and persisted documents
@@ -501,7 +514,7 @@ jobs:
       - name: Verify lifecycle HTTP and PostgreSQL boundaries
         timeout-minutes: 8
         run: |
-          docker compose exec -T -e TEST_USERNAME="$E2E_USERNAME" -e TEST_PASSWORD="$E2E_PASSWORD" api \
+          docker compose exec -T -e TEST_USERNAME="$E2E_USERNAME" -e TEST_PASSWORD="$E2E_PASSWORD" -e OPENAI_REPLAY_URL api \
             uv run --no-sync --no-dev pytest --junitxml=test/ci-reports/system-24.xml --durations=20 \
             test/integration/api/test_chat_router.py::test_public_thread_endpoints_require_authentication \
             test/integration/api/test_chat_router.py::test_public_create_rejects_empty_input \
@@ -509,6 +522,9 @@ jobs:
             test/integration/api/test_chat_router.py::test_public_input_rejects_unbound_attachment_without_persisting_receipt \
             test/integration/api/test_removed_api_endpoints.py::test_removed_agent_session_entrypoints_are_unreachable \
             test/integration/api/test_public_agents_key_boundary.py \
+            test/integration/api/test_public_session_mcps.py \
+            test/integration/api/test_public_session_etag.py \
+            test/integration/api/test_workspace_projects_display_delete_guard_api.py \
             test/integration/services/test_agent_input_schema.py \
             test/integration/services/test_project_thread_archive.py \
             test/integration/services/test_run_stream_redis.py -q

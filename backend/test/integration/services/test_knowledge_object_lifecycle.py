@@ -47,14 +47,14 @@ async def database(monkeypatch):
 async def object_storage(monkeypatch):
     """真实 MinIO 使用独立桶，只清理本例创建的对象。"""
     from yuxi.infrastructure.minio.client import MinIOClient
-    from yuxi.modules.knowledge import base, preview
+    from yuxi.modules.knowledge import base
     from yuxi.modules.knowledge.services import uploads
 
     client = MinIOClient()
     bucket = f"pytest-knowledge-{uuid4().hex}"
     client.KB_BUCKETS = {"documents": bucket, "parsed": bucket, "images": bucket}
     monkeypatch.setattr(MinIOClient, "KB_BUCKETS", client.KB_BUCKETS)
-    for module in (base, preview, uploads):
+    for module in (base, uploads):
         monkeypatch.setattr(module, "get_minio_client", lambda: client)
     await asyncio.to_thread(client.ensure_bucket_exists, bucket)
     try:
@@ -62,44 +62,6 @@ async def object_storage(monkeypatch):
     finally:
         await client.adelete_objects_by_prefix(bucket, "")
         await asyncio.to_thread(client.client.remove_bucket, bucket)
-
-
-async def test_office_preview_cannot_publish_after_file_deletion(database, object_storage, monkeypatch):
-    """转换暂停时删除文件，恢复转换后回读存储确认没有晚写预览。"""
-    from yuxi.modules.knowledge import preview
-
-    client = object_storage
-    source = await client.aupload_file(client.KB_BUCKETS["documents"], "kb-test/original/file-test/source.docx", b"office")
-    await KnowledgeFileRepository().upsert(
-        "file-test",
-        {
-            "kb_id": "kb-test",
-            "filename": "report.docx",
-            "path": f"minio://{source.bucket_name}/{source.object_name}",
-            "status": "uploaded",
-            "file_size": 6,
-        },
-    )
-    converting, resume = asyncio.Event(), asyncio.Event()
-
-    async def convert(_filename, _content):
-        """只替代转换工具，发布、数据库及对象存储保持真实。"""
-        converting.set()
-        await resume.wait()
-        return b"%PDF-1.4\nconverted"
-
-    monkeypatch.setattr(preview, "convert_office_to_pdf", convert)
-    task = asyncio.create_task(preview.read_knowledge_file_preview("kb-test", "file-test"))
-    try:
-        await asyncio.wait_for(converting.wait(), timeout=5)
-        await KnowledgeFileRepository().mark_deleted(kb_id="kb-test", file_id="file-test")
-        resume.set()
-        with pytest.raises(ValueError, match="not found"):
-            await task
-        assert await client.astat_file(client.KB_BUCKETS["parsed"], "kb-test/preview/file-test.pdf") is None
-    finally:
-        resume.set()
-        await asyncio.gather(task, return_exceptions=True)
 
 
 async def test_file_resource_cleanup_removes_office_preview(database, object_storage):
@@ -184,3 +146,59 @@ async def test_import_intent_is_minimal_and_replays_after_staging_expires(databa
     from yuxi.infrastructure.minio.object_urls import parse_minio_url
 
     assert await client.adownload_file(*parse_minio_url(file.path)) == b"source"
+
+
+async def test_same_fingerprint_reuses_file_and_other_parser_stores_again(database, object_storage, monkeypatch):
+    """相同哈希、大小和解析器不再插入第二份；换解析器才是新的处理请求。未解析的重复上传会重新入队。"""
+
+    from sqlalchemy import func
+
+    from yuxi.modules.knowledge.models import KnowledgeFile
+    from yuxi.modules.knowledge.services import imports
+    from yuxi.modules.knowledge.services.uploads import stage_document
+
+    monkeypatch.setattr(imports, "get_minio_client", lambda: object_storage)
+
+    async def skip_dispatch(_job_id):
+        return None
+
+    monkeypatch.setattr(imports, "dispatch_job", skip_dispatch)
+    content = b"same-bytes"
+
+    async def register(import_id, *, filename, process, ocr_engine=None):
+        staged = await stage_document(kb_id="kb-test", filename=filename.rsplit("/", 1)[-1], content=content)
+        source = f"minio://{staged.upload.bucket_name}/{staged.upload.object_name}"
+        params = {
+            "content_hashes": {source: staged.content_hash},
+            "file_sizes": {source: len(content)},
+            "source_paths": {source: filename},
+        }
+        if ocr_engine:
+            params["ocr_engine"] = ocr_engine
+        return await imports.register_import(
+            kb_id="kb-test",
+            items=[source],
+            params=params,
+            operator_id="operator",
+            import_id=import_id,
+            process=process,
+        )
+
+    first = await register("fingerprint-first", filename="folder/a.txt", process=False)
+    second = await register("fingerprint-second", filename="folder/b.txt", process=True)
+    assert second["items"][0]["file_id"] == first["items"][0]["file_id"]
+    async with database() as session:
+        job = await session.get(BackgroundJobRecord, second["job_id"])
+        assert job.payload["file_ids"] == [first["items"][0]["file_id"]]
+        file_count = await session.scalar(
+            select(func.count()).select_from(KnowledgeFile).where(KnowledgeFile.is_folder.is_(False), KnowledgeFile.deleted_at.is_(None))
+        )
+        assert file_count == 1
+
+    third = await register("fingerprint-ocr", filename="folder/c.txt", process=False, ocr_engine="rapidocr")
+    assert third["items"][0]["file_id"] != first["items"][0]["file_id"]
+    async with database() as session:
+        file_count = await session.scalar(
+            select(func.count()).select_from(KnowledgeFile).where(KnowledgeFile.is_folder.is_(False), KnowledgeFile.deleted_at.is_(None))
+        )
+        assert file_count == 2

@@ -1,8 +1,7 @@
 ---
 name: image-gen
-description: "通过 Kie 生成或编辑图片，支持 GPT Image 2 和 Nano Banana 2。当用户要求生成图片、海报、插画，或提供参考图要求修改时使用。"
-version: "2026.09.14"
-tool_dependencies: ["present_artifacts"]
+description: "在 Agent 沙盒中生成并保存图片。当用户要求生成图片、海报、插画、文生图，或指定 Qwen-Image、其它兼容图片生成接口时使用此技能。"
+version: "2026.11.27"
 ---
 
 # 图片生成技能
@@ -24,8 +23,51 @@ tool_dependencies: ["present_artifacts"]
 1. 整理用户的图片内容、风格与约束；未指定尺寸时使用 `auto` 与 `1K`。
 2. 若用户提供本地参考图，先逐张执行上传命令；只上传本次编辑需要的图片。文件必须位于当前沙盒的用户文件目录内，脚本拒绝符号链接、非图片和超过 30 MiB 的文件。
 
-```bash
-python <技能目录>/scripts/image_gen.py upload --file /home/user/workspace/<参考图路径>
+1. 明确用户要生成的图片内容、风格、尺寸或约束；信息不足但不影响生成时，使用合理默认值，不要反复追问。
+2. 使用可用的执行工具在沙盒中运行脚本，调用图片生成接口，传入用户需求整理后的 `prompt`，并按需传入 `negative_prompt`、`num_inference_steps`、`guidance_scale`。
+3. 从生成接口响应中读取图片地址，默认路径为 `images[0].url`。
+4. 在同一个沙盒脚本中用 `Authorization: Bearer $SILICONFLOW_API_KEY` 下载该图片地址；如果接口直接返回 base64，则直接解码保存。
+5. 根据用户要求和项目结构，将最终图片保存到当前 Workdir 中合适的位置。
+6. 读取共享说明 `/home/user/skills/chat-widgets/SKILL.md`，在最终回复的完整 widget 围栏中输出独立 Image，多张图片使用 ImageGroup；path 使用保存后的绝对虚拟路径，alt 描述图片内容，需要短语时用 caption 放在左下角。用户需要下载或保存文件时，同时调用 `present_artifacts` 登记路径。
+7. 最终回复简要说明图片已生成，不要把外部临时 URL 当作最终结果展示。
+
+## 脚本示例
+
+在会话默认工作目录执行示例，按用户需求调整 prompt 和文件名。
+
+```python
+import os
+import requests
+from pathlib import Path
+
+api_key = os.environ["SILICONFLOW_API_KEY"]
+prompt = "根据用户需求整理后的图片提示词"
+
+response = requests.post(
+    "https://api.siliconflow.cn/v1/images/generations",
+    headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+    json={
+        "model": "Qwen/Qwen-Image",
+        "prompt": prompt,
+        "negative_prompt": "",
+        "num_inference_steps": 20,
+        "guidance_scale": 7.5,
+    },
+    timeout=120,
+)
+response.raise_for_status()
+image_url = response.json()["images"][0]["url"]
+
+image_response = requests.get(
+    image_url,
+    headers={"Authorization": f"Bearer {api_key}"},
+    timeout=120,
+)
+image_response.raise_for_status()
+
+output_path = Path.cwd() / "generated-image.png"
+output_path.write_bytes(image_response.content)
+print(output_path.as_posix())
 ```
 
 上传返回 `image_url`，仅用于下一步请求。用户提供的可公开访问的 HTTPS 图片地址可直接作为参考图；外部服务无法读取私有下载地址或宿主机路径。

@@ -10,5 +10,6 @@ export const feedbackApi = {
     return apiGet(`/api/system/agent-feedback?${params}`)
   },
   getTurnLangfuse: (feedbackId) =>
-    apiGet(`/api/system/agent-feedback/${encodeURIComponent(feedbackId)}/langfuse`)
+    apiGet(`/api/system/agent-feedback/${encodeURIComponent(feedbackId)}/langfuse`),
+  listAgents: () => apiGet('/api/system/agent-feedback/agents'),
 }

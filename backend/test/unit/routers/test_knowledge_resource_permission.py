@@ -26,7 +26,7 @@ def test_knowledge_read_combines_function_permission_and_resource_scope(monkeypa
         read_scope = {"access_level": "global"} if state["shared"] else {"access_level": "user", "user_uids": ["another-user"]}
         return {"created_by": "owner", "share_config": {"version": 2, "read_scope": read_scope}}
 
-    monkeypatch.setattr(knowledge_router.knowledge_base_manager, "get_knowledge_base_info", fake_get_knowledge_base_info)
+    monkeypatch.setattr(knowledge_router.knowledge_bases, "get_knowledge_base_info", fake_get_knowledge_base_info)
     app = FastAPI()
 
     @app.get("/knowledge/{kb_id}")
@@ -91,7 +91,7 @@ async def test_database_detail_only_exposes_credentials_with_function_and_resour
     async def fake_get_knowledge_base_info(_kb_id, include_files=False):
         return database
 
-    monkeypatch.setattr(knowledge_router.knowledge_base_manager, "get_knowledge_base_info", fake_get_knowledge_base_info)
+    monkeypatch.setattr(knowledge_router.knowledge_bases, "get_knowledge_base_info", fake_get_knowledge_base_info)
     user = SimpleNamespace(uid="reader", department_id=None)
 
     readonly = await knowledge_router.get_knowledge_base_info(
@@ -127,7 +127,7 @@ async def test_readonly_admin_can_read_but_cannot_update_knowledge_base(monkeypa
     async def fake_get_knowledge_base_info(_kb_id):
         return database
 
-    monkeypatch.setattr(knowledge_router.knowledge_base_manager, "get_knowledge_base_info", fake_get_knowledge_base_info)
+    monkeypatch.setattr(knowledge_router.knowledge_bases, "get_knowledge_base_info", fake_get_knowledge_base_info)
 
     assert await knowledge_router.require_knowledge_base_read("kb-1", admin) is admin
 
@@ -148,7 +148,7 @@ async def test_regular_user_cannot_manage_knowledge_base(monkeypatch):
             },
         }
 
-    monkeypatch.setattr(knowledge_router.knowledge_base_manager, "get_knowledge_base_info", fake_get_knowledge_base_info)
+    monkeypatch.setattr(knowledge_router.knowledge_bases, "get_knowledge_base_info", fake_get_knowledge_base_info)
     owner = SimpleNamespace(uid="other-user", department_id=2)
 
     with pytest.raises(HTTPException) as exc_info:
@@ -170,7 +170,7 @@ async def test_query_parameter_routes_apply_knowledge_base_acl(monkeypatch):
     async def fake_get_knowledge_base_info(_kb_id):
         return database
 
-    monkeypatch.setattr(knowledge_router.knowledge_base_manager, "get_knowledge_base_info", fake_get_knowledge_base_info)
+    monkeypatch.setattr(knowledge_router.knowledge_bases, "get_knowledge_base_info", fake_get_knowledge_base_info)
     readonly_admin = SimpleNamespace(uid="admin-1", department_id=2)
 
     assert await knowledge_router.require_knowledge_base_read("kb-1", readonly_admin) is readonly_admin
@@ -201,7 +201,7 @@ async def test_list_redacts_credentials_when_resource_manage_has_no_function_man
         created_at=None,
         effective_permission=ResourcePermission.MANAGE,
     )
-    monkeypatch.setattr(knowledge_router.knowledge_base_manager, "get_knowledge_bases_by_uid", AsyncMock(return_value=[summary]))
+    monkeypatch.setattr(knowledge_router.knowledge_access, "get_knowledge_bases_by_uid", AsyncMock(return_value=[summary]))
     response = await knowledge_router.get_knowledge_bases(SimpleNamespace(uid="reader"), SimpleNamespace(has_permission=lambda _: False))
     item = response["knowledge_bases"][0]
     assert "dify_token" not in item["additional_params"]

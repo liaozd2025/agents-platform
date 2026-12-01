@@ -5,15 +5,14 @@ import threading
 from pathlib import Path
 
 import pytest
+
 import yuxi.modules.agents.services.artifacts as svc
 from yuxi.api.responses.files import render_file_result
 from yuxi.modules.extensions.skills import edit as skill_edit
 from yuxi.modules.extensions.skills.projection import get_user_skills_root_dir
-from yuxi.modules.workspace.errors import FileTransferLimitError
 from yuxi.modules.workspace import runtime_files
+from yuxi.modules.workspace.errors import FileTransferLimitError
 from yuxi.modules.workspace.runtime_paths import workspace_scope_from_runtime_path
-from yuxi.modules.workspace.services.bindings import AuthorizedWorkdir
-from yuxi.modules.workspace.workdir import Workdir
 from yuxi.shared.errors import ContentTooLargeError, DomainError, InvalidOperationError, PermissionDeniedError, ResourceNotFoundError
 
 
@@ -78,20 +77,18 @@ def live_files(monkeypatch, tmp_path):
     backend.skill_root.mkdir(parents=True)
     (backend.skill_root / "SKILL.md").write_bytes(b"projected skill")
     monkeypatch.setattr(runtime_files, "Workspace", lambda _uid: backend)
-    binding = AuthorizedWorkdir(
-        session_record_id=1,
-        thread_id="thread-1",
-        uid="user-1",
-        workdir=Workdir("projects/11111111-1111-4111-8111-111111111111", backend),
-        project_id="11111111-1111-4111-8111-111111111111",
-        directory_mode="managed",
-    )
+    thread = object()
 
-    async def resolve(**kwargs):
-        assert kwargs["uid"] == "user-1"
-        return binding
+    async def load_thread(*, db, scope, thread_id):
+        assert (scope.uid, scope.app_id, thread_id) == ("user-1", None, "thread-1")
+        return thread
 
-    monkeypatch.setattr(svc, "resolve_authorized_workdir", resolve)
+    async def workdir_path(*, db, agent_session, uid):
+        assert agent_session is thread and uid == "user-1"
+        return "projects/11111111-1111-4111-8111-111111111111"
+
+    monkeypatch.setattr(svc, "require_thread", load_thread)
+    monkeypatch.setattr(svc, "resolve_session_workdir_path", workdir_path)
     monkeypatch.setattr(
         svc,
         "UserRepository",
@@ -117,6 +114,16 @@ async def _async_value(value):
     return value
 
 
+async def _send_file_response(response):
+    """执行实际文件响应并让它释放临时文件。"""
+
+    async def noop(*_args):
+        """丢弃已从文件发送的 ASGI 消息。"""
+        pass
+
+    await response({"type": "http", "method": "GET", "headers": []}, noop, noop)
+
+
 @pytest.mark.asyncio
 async def test_artifact_reads_workspace_and_authorized_skill_projection(live_files):
     """Workspace 与 Skills 展示使用用户挂载中的真实字节。"""
@@ -128,7 +135,74 @@ async def test_artifact_reads_workspace_and_authorized_skill_projection(live_fil
         response = await svc.resolve_thread_artifact_view(thread_id="thread-1", current_uid="user-1", db=object(), path=path)
         assert Path(response.path).read_bytes() == live_files.expected_bytes(path)
         response = render_file_result(response)
-        await response.background()
+        await _send_file_response(response)
+
+
+@pytest.mark.asyncio
+async def test_artifact_response_uses_audio_signature_with_wrong_extension(live_files):
+    """真实导出字节与 HTTP 响应类型使用内容签名。"""
+    path = "/home/user/workspace/projects/11111111-1111-4111-8111-111111111111/audio.txt"
+    content = b"RIFF\x10\x00\x00\x00WAVEfmt "
+    live_files.add_runtime_file(path, content)
+    prepared = await svc.resolve_thread_artifact_view(thread_id="thread-1", current_uid="user-1", db=object(), path=path)
+    response = render_file_result(prepared)
+    try:
+        assert Path(prepared.path).read_bytes() == content
+        assert response.headers["content-type"] == "audio/wav"
+    finally:
+        await _send_file_response(response)
+    assert not Path(prepared.path).exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["download", "preview", "save"])
+async def test_cancelled_artifact_copy_waits_for_thread_and_reclaims_temp(live_files, monkeypatch, operation):
+    """取消必须等实际复制结束，清理后不能再出现线程的晚写文件。"""
+    started = threading.Event()
+    release = threading.Event()
+    finished = threading.Event()
+    targets = []
+    original = live_files.download_authorized_file_to_path
+
+    def paused_copy(path, target, max_bytes):
+        """保留真实文件写入，只控制复制线程的释放时机。"""
+        targets.append(Path(target))
+        started.set()
+        try:
+            assert release.wait(5)
+            return original(path, target, max_bytes)
+        finally:
+            finished.set()
+
+    monkeypatch.setattr(live_files, "download_authorized_file_to_path", paused_copy)
+    kwargs = {
+        "thread_id": "thread-1",
+        "current_uid": "user-1",
+        "db": object(),
+        "path": "/home/user/workspace/projects/11111111-1111-4111-8111-111111111111/report.md",
+    }
+    coroutine = (
+        svc.save_thread_artifact_to_workspace_view(**kwargs)
+        if operation == "save"
+        else svc.resolve_thread_artifact_view(**kwargs, preview=operation == "preview")
+    )
+    task = asyncio.create_task(coroutine)
+    try:
+        assert await asyncio.to_thread(started.wait, 5)
+        task.cancel()
+        done, _ = await asyncio.wait({task}, timeout=0.05)
+        assert not done, "复制线程结束前不能传播取消或删除临时文件"
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert targets and all(not target.exists() for target in targets)
+        assert "/saved_artifacts/report.md" not in live_files.files
+    finally:
+        release.set()
+        await asyncio.gather(task, return_exceptions=True)
+        assert await asyncio.to_thread(finished.wait, 5)
+        for target in targets:
+            target.unlink(missing_ok=True)
 
 
 @pytest.mark.asyncio
@@ -175,32 +249,6 @@ async def test_save_artifact_copies_skill_projection_bytes(live_files):
 
 
 @pytest.mark.asyncio
-async def test_artifact_preview_converts_office_file(live_files, monkeypatch):
-    path = "/home/user/workspace/projects/11111111-1111-4111-8111-111111111111/report.docx"
-    live_files.add_runtime_file(path, b"PK\x03\x04docx bytes")
-    captured = {}
-
-    async def convert_office_to_pdf(filename, raw_content):
-        captured.update(filename=filename, raw_content=raw_content)
-        return b"%PDF-1.4 preview"
-
-    monkeypatch.setattr(svc, "is_office_pdf_convertible", lambda _path: True)
-    monkeypatch.setattr(svc, "convert_office_to_pdf", convert_office_to_pdf)
-
-    response = await svc.resolve_thread_artifact_view(
-        thread_id="thread-1",
-        current_uid="user-1",
-        db=object(),
-        path=path,
-        preview=True,
-    )
-
-    assert response.preview_type == "pdf"
-    assert response.content == b"%PDF-1.4 preview"
-    assert captured == {"filename": "report.docx", "raw_content": b"PK\x03\x04docx bytes"}
-
-
-@pytest.mark.asyncio
 async def test_artifact_preview_reports_oversized_file_without_rendering(live_files, monkeypatch):
     path = "/home/user/workspace/projects/11111111-1111-4111-8111-111111111111/report.docx"
 
@@ -240,7 +288,7 @@ async def test_artifact_download_encodes_untrusted_posix_filename(live_files, fi
     assert disposition.startswith("attachment;")
     assert "\r" not in disposition and "\n" not in disposition
     assert file_name not in disposition
-    await response.background()
+    await _send_file_response(response)
 
 
 @pytest.mark.asyncio
@@ -430,44 +478,3 @@ async def test_concurrent_artifact_saves_use_distinct_atomic_names(live_files):
         b"one\ntwo\n",
         b"second",
     }
-
-
-async def test_spreadsheet_artifact_preview_does_not_block_event_loop(live_files, monkeypatch):
-    """实际预览入口将同步表格解析委托到工作线程。"""
-    runtime_path = "/home/user/workspace/projects/11111111-1111-4111-8111-111111111111/report.xlsx"
-    content = b"PK\x03\x04workbook"
-    live_files.add_runtime_file(runtime_path, content)
-    loop_thread = threading.get_ident()
-    workbook = {"sheets": [{"name": "销售", "rows": [[{"text": "99"}]]}]}
-
-    def prepare(path, raw_content):
-        assert threading.get_ident() != loop_thread
-        assert path == runtime_path
-        assert raw_content == content
-        return svc.PreviewResult(content=workbook, preview_type="spreadsheet", supported=True)
-
-    monkeypatch.setattr(svc, "prepare_file_preview", prepare)
-    result = await svc.resolve_thread_artifact_view(
-        thread_id="thread-1", current_uid="user-1", db=object(), path=runtime_path, preview=True
-    )
-    assert render_file_result(result)["content"] == workbook
-
-
-@pytest.mark.parametrize("suffix", ["doc", "docx", "ppt", "pptx", "xls", "xlsx"])
-async def test_encrypted_office_artifact_returns_hint_without_parsing(live_files, monkeypatch, suffix):
-    """产物预览保留企业加密文档的快速失败与可读提示。"""
-    runtime_path = f"/home/user/workspace/projects/11111111-1111-4111-8111-111111111111/report.{suffix}"
-    live_files.add_runtime_file(runtime_path, b"encrypted-office-content")
-
-    def forbidden(*_args, **_kwargs):
-        pytest.fail("加密 Office 产物不应进入转换或表格解析")
-
-    monkeypatch.setattr(svc, "convert_office_to_pdf", forbidden)
-    monkeypatch.setattr(svc, "prepare_file_preview", forbidden)
-    result = await svc.resolve_thread_artifact_view(
-        thread_id="thread-1", current_uid="user-1", db=object(), path=runtime_path, preview=True
-    )
-    payload = render_file_result(result)
-    assert payload["supported"] is False
-    assert payload["content"] is None
-    assert "加密" in payload["message"]

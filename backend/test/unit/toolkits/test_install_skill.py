@@ -49,7 +49,7 @@ async def test_personal_install_is_private_without_database_and_offloads_io(sour
     assert result.created_by == "current-user" and result.source_scope == "personal"
     assert result.origin == "remote" and result.enabled is True
     assert threads and all(thread != main_thread for thread in threads)
-    assert result.tool_dependencies == result.mcp_dependencies == result.skill_dependencies == []
+    assert {"tool_dependencies", "mcp_dependencies", "skill_dependencies"}.isdisjoint(result.to_dict())
     assert not (user_workspace_dir("other-user") / "agents/skills/demo").exists()
 
 

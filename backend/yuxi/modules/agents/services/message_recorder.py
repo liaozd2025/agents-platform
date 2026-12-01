@@ -2,15 +2,19 @@
 
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from time import monotonic
 from typing import Any
+from urllib.parse import quote
 
+from yuxi.infrastructure.observability.logging import logger
 from yuxi.infrastructure.postgres.manager import pg_manager
 from yuxi.modules.agents.repositories.model_audit import ModelMessageAuditRepository
 from yuxi.modules.agents.repositories.tool_audit import ToolMessageAuditRepository
 from yuxi.modules.agents.runtime.base import json_safe
+from yuxi.modules.agents.runtime.callbacks.session_model_metrics import SessionModelMetrics
 from yuxi.modules.agents.tool_results import TOOL_FAILURE_MESSAGE, normalize_tool_result, unwrap_tool_result
 
 
@@ -35,6 +39,22 @@ class RunMessageRecorder:
         self._models: dict[tuple[str, str], _ModelOperation] = {}
         self._tools: dict[str, float | None] = {}
 
+    @asynccontextmanager
+    async def collect_model_metrics(self):
+        """图流退出时，将已确认成功的调用绑定到本次 lease 下已完成的审计。"""
+        metrics = SessionModelMetrics()
+        try:
+            yield metrics
+        finally:
+            if metrics.completed:
+                try:
+                    async with pg_manager.get_async_session_context() as db:
+                        await ModelMessageAuditRepository(db).save_stream_metrics(
+                            run_id=self.run_id, thread_id=self.thread_id, worker_id=self.worker_id, samples=metrics.completed
+                        )
+                except Exception:
+                    logger.opt(exception=True).warning(f"Failed to persist model stream metrics: run={self.run_id}")
+
     async def consume(self, event: dict[str, Any]) -> dict[str, Any]:
         """记录原生事件，返回供公开适配使用的同结构事件且不修改源 payload。"""
         method = event.get("method")
@@ -48,11 +68,18 @@ class RunMessageRecorder:
             data = dict(event["params"]["data"])
             if data.get("event") in {"tool-finished", "tool-result"}:
                 data["output"] = tool_event_output(data)
-                data["result"] = normalize_tool_result(data["output"], message=data.get("message"))
+                data["result"] = normalize_tool_result(
+                    data["output"], message=data.get("message"), artifact_url_factory=self._artifact_preview_url
+                )
                 event = {**event, "params": {**event["params"], "data": data}}
             if isinstance(data.get("event"), str):
                 await self._consume_tool(event, data)
         return event
+
+    def _artifact_preview_url(self, path: str) -> str:
+        """把已落盘工具图片映射为当前线程的 artifact 预览地址。"""
+        quoted = "/".join(quote(segment) for segment in path.split("/") if segment)
+        return f"/api/v1/agents/sessions/{self.thread_id}/artifacts/{quoted}?preview=true"
 
     async def _consume_model(self, event: dict[str, Any], message: dict[str, Any], metadata: dict[str, Any]) -> None:
         """按模型来源聚合内容，仅在生命周期边界落库。"""

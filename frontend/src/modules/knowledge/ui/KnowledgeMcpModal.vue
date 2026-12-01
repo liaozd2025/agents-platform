@@ -5,6 +5,7 @@
     :width="620"
     title="MCP 接入"
     class="knowledge-mcp-modal"
+    :after-close="handleAfterClose"
     @cancel="emit('update:open', false)"
   >
     <div class="mcp-modal-body">
@@ -50,9 +51,9 @@
 
       <div class="mcp-modal-actions">
         <a-button @click="emit('update:open', false)">关闭</a-button>
-        <a-button type="primary" class="lucide-icon-btn" @click="goCreateKey">
+        <a-button type="primary" class="lucide-icon-btn" @click="manageApiKeys">
           <KeyRound :size="14" />
-          到设置中创建 API Key
+          管理 API Key
         </a-button>
       </div>
     </div>
@@ -70,8 +71,21 @@ defineProps({
   knowledgeBaseId: { type: String, default: '' }
 })
 const emit = defineEmits(['update:open'])
+const { openSettingsModal } = inject('settingsModal', {})
+let openApiKeysAfterClose = false
 
-const settingsModal = inject('settingsModal', null)
+/** 关闭接入说明并记录设置跳转意图。 */
+function manageApiKeys() {
+  openApiKeysAfterClose = true
+  emit('update:open', false)
+}
+
+/** 等焦点回到知识库触发按钮后再打开设置。 */
+function handleAfterClose() {
+  if (!openApiKeysAfterClose) return
+  openApiKeysAfterClose = false
+  openSettingsModal?.('apiKeys')
+}
 
 // 开发与生产入口均代理 API，外部客户端使用浏览器可访问的同源地址。
 const mcpUrl = `${window.location.origin}/api/mcp`
@@ -85,12 +99,6 @@ async function copy(text) {
   } catch {
     message.error('复制失败')
   }
-}
-
-/** 关闭接入说明并打开已有凭据管理。 */
-function goCreateKey() {
-  emit('update:open', false)
-  settingsModal?.openSettingsModal?.('apiKeys')
 }
 </script>
 

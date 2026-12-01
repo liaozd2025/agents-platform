@@ -13,7 +13,7 @@ from yuxi.modules.agents.scope import ActorScope
 from yuxi.modules.agents.services.thread_access import require_thread
 from yuxi.modules.identity.repositories.users import UserRepository
 from yuxi.shared.datetime import utc_now
-from yuxi.shared.errors import InvalidInputError, InvalidOperationError, PermissionDeniedError, ResourceNotFoundError, StateConflictError
+from yuxi.shared.errors import InvalidInputError, InvalidOperationError, ResourceNotFoundError, StateConflictError
 
 
 async def save_user_feedback(
@@ -75,11 +75,17 @@ async def mark_run_for_improvement(
     return result
 
 
-async def list_feedback(*, db: AsyncSession, scope: ActorScope, thread_id: str | None = None, platform: bool = False, **filters) -> dict:
-    """读取自身会话或 JWT 平台管理员的有界记录。"""
+async def list_feedback_agent_options(*, db: AsyncSession, scope: ActorScope, platform: bool = False) -> dict:
+    """筛选选项来自反馈记录里的智能体，不来自当前仍登记的智能体目录。"""
     if platform:
-        if not scope.is_superadmin or scope.api_key_id is not None or scope.app_id is not None:
-            raise PermissionDeniedError("仅平台管理员可查询集中反馈")
+        scope.require_platform_feedback()
+    return {"agents": await AgentFeedbackRepository(db).list_agent_options(scope=scope, platform=platform)}
+
+
+async def list_feedback(*, db: AsyncSession, scope: ActorScope, thread_id: str | None = None, platform: bool = False, **filters) -> dict:
+    """读取自身会话或看板授权范围内的有界记录。"""
+    if platform:
+        scope.require_platform_feedback()
     elif thread_id is None:
         raise ResourceNotFoundError("Thread 不存在")
     else:

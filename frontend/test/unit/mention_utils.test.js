@@ -32,6 +32,19 @@ test('对话引用持久保存 ID 和带引号的标题，同名对话仍可区�
   assert.deepEqual(expandMentionDeletionRange(`${raw} 后文`, raw.length, raw.length), { start: 0, end: raw.length })
 })
 
+test('同名设备以 ID 区分，历史消息可独立还原含引号的设备名', () => {
+  const { formatMentionToken, parseMentionText, getMentionDisplayLabel } = mentionUtils
+  const name = '会议室 "A" \\ @mcp:示例'
+  const raw = formatMentionToken('device', 'dev-b ' + name)
+  assert.notEqual(raw, formatMentionToken('device', 'dev-a ' + name))
+  const segments = parseMentionText(raw)
+  assert.equal(segments.length, 1)
+  assert.equal(segments[0].type, 'device')
+  assert.equal(segments[0].value, 'dev-b ' + name)
+  assert.equal(getMentionDisplayLabel('device', segments[0].value), name)
+  assert.equal(getMentionDisplayLabel('device', 'dev-b'), 'dev-b')
+})
+
 test('删除无空格相邻正文前的 mention 时使用 chip 边界', () => {
   const { expandMentionDeletionRange, parseMentionText } = mentionUtils
   const text = '@knowledge:示例知识库这个知识库有什么作用'
@@ -98,5 +111,28 @@ test('智能体引用保存稳定 ID，同名智能体仍保持独立且可以�
     '研究员'
   )
   assert.deepEqual(expandMentionDeletionRange(text, text.length), { start: 0, end: text.length })
+  assert.equal(mentionUtils.findActiveMentionQuery(text, text.length), null)
+})
+
+test('插件引用保存稳定 ID、显示中文名称并沿用整体删除与解析', async () => {
+  const { buildMentionResourceItems } = await server.ssrLoadModule(
+    '/src/modules/session/model/mention_resource_items.js'
+  )
+  const mention = { plugins: [
+    { id: 'custom-image', name: '自定义图像', description: '按描述生成图片' },
+    { id: 'image-alt', name: '自定义图像' }
+  ] }
+  const items = buildMentionResourceItems(mention).plugins
+  assert.deepEqual(items.map((item) => item.value), ['custom-image', 'image-alt'])
+  const text = mentionUtils.formatMentionToken(items[0].type, items[0].value)
+  assert.equal(text, '@plugin:custom-image')
+  const [segment] = mentionUtils.parseMentionText(text)
+  assert.equal(segment.type, 'plugin')
+  assert.equal(segment.value, 'custom-image')
+  assert.equal(mentionUtils.getMentionDisplayLabel('plugin', 'custom-image',
+    mentionUtils.buildMentionDisplayLabels(mention)), '自定义图像')
+  assert.equal(mentionUtils.getMentionDisplayLabel('plugin', 'unknown'), 'unknown')
+  assert.deepEqual(mentionUtils.expandMentionDeletionRange(text, text.length),
+    { start: 0, end: text.length })
   assert.equal(mentionUtils.findActiveMentionQuery(text, text.length), null)
 })

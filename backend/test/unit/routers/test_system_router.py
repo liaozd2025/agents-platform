@@ -3,7 +3,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 
 import yuxi.api.routers.system as system_router
@@ -76,10 +76,13 @@ async def test_brand_info_uses_packaged_template_outside_project_directory(monke
 
     config = await system_router.load_info_config()
 
-    assert config["organization"]["name"] == "九典制药智能体平台"
-    assert config["organization"]["logo"] == "/jiudian-pharma-logo.png"
-    assert config["branding"]["name"] == "九典制药智能体平台"
-    assert config["branding"]["sidebar_name"] == "智能体平台"
+    assert set(config) == {"branding", "footer", "organization"}
+    assert config["branding"] == {
+        "name": "语析",
+        "logo": "/favicon.svg",
+        "title": "让知识，成为行动。",
+        "login_bg": "",
+    }
     assert config["footer"]["copyright"].endswith("v0.7.3")
 
 
@@ -121,3 +124,63 @@ def test_generic_option_endpoint_rejects_system_options():
     )
 
     assert response.status_code == 404
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("permission,api_key,expected", [(True, False, 200), (False, False, 403), (True, True, 403)])
+async def test_feedback_routes_use_dashboard_permission_and_product_identity(permission, api_key, expected):
+    """真实路由、服务及仓储按自定义角色授权，Trace 与集中反馈共用边界。"""
+    from httpx import ASGITransport, AsyncClient
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+
+    from test.support.sqlite import create_utc_sqlite_engine
+    from yuxi.api.dependencies.auth import get_required_user
+    from yuxi.api.errors import domain_error_handler
+    from yuxi.api.routers.agents.tracing import trace_router
+    from yuxi.infrastructure.postgres.models import load_models
+    from yuxi.shared.errors import DomainError
+
+    role = SimpleNamespace(
+        code="feedback-reader",
+        is_active=True,
+        default_scope_type="all",
+        default_departments=[],
+        permissions=[SimpleNamespace(permission_key="dashboard:view")] if permission else [],
+    )
+    app = FastAPI()
+    app.include_router(system)
+    app.include_router(trace_router)
+    app.add_exception_handler(DomainError, domain_error_handler)
+
+    async def actor(request: Request):
+        """只替换凭据解析，保留正式授权依赖。"""
+        if api_key:
+            request.state.api_key = SimpleNamespace(id=7)
+        return SimpleNamespace(
+            id=1, uid="reviewer", department_id=None, role_assignments=[SimpleNamespace(role=role, scope_mode="inherit")]
+        )
+
+    engine = create_utc_sqlite_engine()
+    sessions = async_sessionmaker(engine)
+
+    async def db():
+        """使用真实 SQL 执行反馈读取。"""
+        async with sessions() as session:
+            yield session
+
+    app.dependency_overrides.update({get_db: db, get_required_user: actor})
+    try:
+        business, _ = load_models()
+        async with engine.begin() as conn:
+            await conn.run_sync(business.create_all)
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            for suffix, payload in (("", {"items": [], "has_more": False, "last_id": None}), ("/agents", {"agents": []})):
+                response = await client.get("/system/agent-feedback" + suffix)
+                assert response.status_code == expected
+                if expected == 200:
+                    assert response.json() == payload
+            trace = await client.get("/system/agent-feedback/missing/langfuse")
+            assert trace.status_code == (404 if expected == 200 else 403)
+            assert (await client.get("/agent/threads/missing/turns/missing/langfuse")).status_code == 403
+    finally:
+        await engine.dispose()

@@ -98,6 +98,30 @@ test('较早队列快照不能覆盖新快照，取消一条不移除其他引�
   }
 })
 
+test('同一会话更换所属身份后，继续队列的旧回执不能刷新或禁用新会话', async (t) => {
+  for (const fail of [false, true]) {
+    const previous = { continueQueueInFlight: false }
+    const current = { continueQueueInFlight: false }
+    let state = previous
+    const result = Promise.withResolvers()
+    const command = t.mock.method(agentApi, 'continueThreadQueue', () => result.promise)
+    const readQueue = t.mock.method(agentApi, 'getThreadQueue', async () => ({ inputs: [] }))
+    const queue = useAgentInputQueue({ getThreadState: () => state })
+    const errors = []
+    const ongoing = queue.continueQueue('thread', (_id, error) => errors.push(error))
+    assert.equal(previous.continueQueueInFlight, true)
+    state = current
+    if (fail) result.reject({ response: { data: { detail: { code: 'session_workdir_unavailable' } } } })
+    else result.resolve({ status: 'accepted' })
+    assert.equal(await ongoing, false)
+    assert.deepEqual(errors, [])
+    assert.equal(readQueue.mock.callCount(), 0)
+    assert.equal(current.continueQueueInFlight, false)
+    command.mock.restore()
+    readQueue.mock.restore()
+  }
+})
+
 test('完整队列快照保留独立 steer 节点并遵循服务器优先顺序', async () => {
   const state = {
     queuedInputs: [
@@ -245,3 +269,55 @@ test('FIFO 领取只用真实 item 替换对应乐观输入，并通知持久运
   assert.deepEqual(state.optimisticInputs, {})
   assert.deepEqual(consumed, [['thread']])
 })
+
+for (const failed of [false, true]) {
+  test(`旧运行恢复${failed ? '失败' : '完成'}后，新 Input 观察仍能读取领取结果`, async (t) => {
+    const { ErrorHandler } = await server.ssrLoadModule('/src/shared/lib/errorHandler.js')
+    t.mock.method(ErrorHandler, 'handleError', () => {})
+    const { getThreadState, resetThreadExecution } = useAgentThreadState({
+      chatState: { threadStates: {} }
+    })
+    const { promise: recovering, resolve: notifyRecovering } = Promise.withResolvers()
+    const { promise: oldRecovery, resolve: resolveOld, reject: rejectOld } = Promise.withResolvers()
+    const { promise: newInput, resolve: resolveNewInput } = Promise.withResolvers()
+    const { promise: newRecovered, resolve: notifyNewRecovered } = Promise.withResolvers()
+    const errors = []
+    const queue = useAgentInputQueue({
+      getThreadState,
+      onInputConsumed: () => {
+        if (!getThreadState('thread').itemState.items['new-item']) {
+          notifyRecovering()
+          return oldRecovery
+        }
+        notifyNewRecovered()
+      },
+      onStreamError: (...args) => errors.push(args)
+    })
+    t.after(() => queue.stopAllInputMonitors('thread'))
+    t.mock.method(agentApi, 'getThreadInput', async (_thread, inputId) => {
+      if (inputId === 'old-input') return { status: 'consumed', run_id: 'old-run' }
+      return newInput
+    })
+
+    queue.startInputMonitor('thread', 'old-input')
+    await recovering
+    resetThreadExecution('thread')
+    queue.startInputMonitor('thread', 'new-input')
+    if (failed) rejectOld(Object.assign(new Error('旧恢复响应已失效'), { status: 404 }))
+    else resolveOld()
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.deepEqual(errors, [])
+    assert.deepEqual([...(getThreadState('thread').inputQueueMonitor?.inputIds || [])], ['new-input'])
+
+    resolveNewInput({
+      status: 'consumed',
+      run_id: 'new-run',
+      items: [{
+        id: 'new-item', type: 'message', role: 'user', status: 'completed', content: [],
+        yuxi: { input_id: 'new-input' }
+      }]
+    })
+    await newRecovered
+    assert.equal(getThreadState('thread').itemState.items['new-item'].yuxi.input_id, 'new-input')
+  })
+}

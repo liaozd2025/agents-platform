@@ -12,15 +12,16 @@ from unittest.mock import AsyncMock
 import pytest
 from langchain.messages import HumanMessage, ToolMessage
 from langgraph.types import Command
-from test.unit.support.agent_context_fixtures import prepared_execution
+
+import yuxi.modules.agents.services.execution as svc
 from test.support.agent_stream_fixtures import FinalAnswerModel, native
+from test.unit.support.agent_context_fixtures import prepared_execution
+from yuxi.modules.agents.input_messages import build_chat_input_message
 from yuxi.modules.agents.runtime.base import BaseAgent, GraphExecutionResult
 from yuxi.modules.agents.runtime.context import BaseContext
-from yuxi.modules.agents.runtime.middlewares.steer import SteerMiddleware
 from yuxi.modules.agents.runtime.middlewares import authorization
-import yuxi.modules.agents.services.execution as svc
+from yuxi.modules.agents.runtime.middlewares.steer import SteerMiddleware
 from yuxi.modules.agents.services.execution import RunExecutionResult
-from yuxi.modules.agents.input_messages import build_chat_input_message
 from yuxi.modules.agents.services.tracing import LangfuseRunContext
 
 
@@ -56,6 +57,10 @@ def _patch_stream_scaffolding(monkeypatch, *, agent, supply_checkpoint=True, **_
         async def list_for_thread(self, *_args, **_kwargs):
             return []
 
+        async def for_messages(self, message_ids):
+            """不含附件的正式消息仍返回完整键集合。"""
+            return {message_id: [] for message_id in message_ids}
+
     async def save(**kwargs):
         return "interrupted" if kwargs["interrupt_run"] else "completed"
 
@@ -80,7 +85,11 @@ def _patch_stream_scaffolding(monkeypatch, *, agent, supply_checkpoint=True, **_
         return None
 
     monkeypatch.setattr(svc, "_persist_agent_run_langfuse_trace", persist_trace)
-    monkeypatch.setattr(svc, "_build_langfuse_run_context", lambda **kw: LangfuseRunContext())
+    monkeypatch.setattr(
+        svc,
+        "_build_langfuse_run_context",
+        lambda **kw: LangfuseRunContext(metadata={"run_id": kw["run_id"], "turn_id": kw["turn_id"]}),
+    )
     monkeypatch.setattr(svc, "get_trace_info", lambda _: {"langfuse_trace_id": "trace"})
     monkeypatch.setattr(svc, "flush_langfuse", lambda: None)
     monkeypatch.setattr(svc, "save_messages_from_langgraph_state", save)
@@ -97,6 +106,7 @@ class FakeAgent:
     def __init__(self, events=(), checkpoint=None, error=None, missing=False):
         self.events = events
         self.checkpoint = checkpoint or SimpleNamespace(values={}, tasks=())
+        self.checkpoint.config = {"configurable": {"checkpoint_id": "checkpoint-1"}}
         self.error = error
         self.missing = missing
         self.input = None
@@ -129,7 +139,11 @@ def execute(mode="chat", *, db=None, on_prepared=None, image=None):
     input_message = build_chat_input_message("hello", image)
     input_message.extra_metadata["message_id"] = 10
     return (
-        svc.stream_agent_execution(**kwargs, agent_slug="test-agent", input_messages=[input_message])
+        svc.stream_agent_execution(
+            **kwargs,
+            agent_slug="test-agent",
+            input_messages=[build_chat_input_message("hello", image).with_metadata({"message_id": 1})],
+        )
         if mode == "chat"
         else svc.stream_agent_execution(is_resume=True, **kwargs, resume_input={"answer": "yes"})
     )
@@ -147,6 +161,82 @@ def text_events(text="hello", metadata=None):
     return events
 
 
+async def test_execution_keeps_attachments_on_each_inputs_message(monkeypatch, tmp_path):
+    """各 Input 的附件只补入自己的末条消息，保留正文和图片。"""
+    from yuxi.modules.workspace.paths import user_workspace_dir
+    from yuxi.shared.datetime import utc_now
+
+    agent = FakeAgent()
+    _patch_stream_scaffolding(monkeypatch, agent=agent)
+    attachments = [
+        SimpleNamespace(
+            id=f"file-{message_id}",
+            filename=f"file-{message_id}.txt",
+            mime_type="text/plain",
+            size_bytes=1,
+            status="ready",
+            created_at=utc_now(),
+            path=f"/home/user/workspace/uploads/file-{message_id}.txt",
+            original_path=f"/home/user/workspace/uploads/file-{message_id}.txt",
+            input_id=input_id,
+            message_id=message_id,
+        )
+        for message_id, input_id in ((2, "input-a"), (4, "input-b"), (99, "input-old"))
+    ]
+    monkeypatch.setenv("YUXI_USER_DATA_DIR", str(tmp_path))
+    uploads = user_workspace_dir("user-1") / "uploads"
+    uploads.mkdir(parents=True)
+    for attachment in attachments:
+        (uploads / attachment.filename).write_bytes(b"x")
+    attachments_by_message = {1: [], 2: [attachments[0]], 3: [], 4: [attachments[1]], 99: [attachments[2]]}
+
+    async def for_messages(message_ids):
+        """只返回正式 Message 已有的附件归属。"""
+        return {message_id: attachments_by_message[message_id] for message_id in message_ids}
+
+    monkeypatch.setattr(
+        svc,
+        "AttachmentRepository",
+        lambda db: SimpleNamespace(
+            for_messages=for_messages,
+            # 恢复旧扫描时返回历史附件，让负控因附件错挂而失败。
+            list_for_thread=AsyncMock(return_value=attachments),
+        ),
+    )
+    messages = [
+        build_chat_input_message("INPUT_A_FIRST").with_metadata({"message_id": 1}),
+        build_chat_input_message("INPUT_A_LAST").with_metadata({"message_id": 2}),
+        build_chat_input_message("INPUT_B_FIRST").with_metadata({"message_id": 3}),
+        build_chat_input_message("INPUT_B_LAST", "image-proof").with_metadata({"message_id": 4}),
+    ]
+    monkeypatch.setattr(svc, "resolve_authorized_session_workdir", AsyncMock(return_value=SimpleNamespace(workdir=object())))
+    original_messages = deepcopy(messages)
+
+    results = [
+        event
+        async for event in svc.stream_agent_execution(
+            prepared_execution=prepared_execution(),
+            thread_id="thread-1",
+            meta={"turn_id": "turn-1", "run_id": "run-1", "worker_id": "worker-1", "input_id": "input-1"},
+            current_user=SimpleNamespace(uid="user-1"),
+            db=_FakeSession(),
+            agent_slug="test-agent",
+            input_messages=messages,
+        )
+        if isinstance(event, RunExecutionResult)
+    ]
+
+    assert results[0].status == "completed"
+    assert len(agent.input) == 4
+    assert agent.input[0].content == "INPUT_A_FIRST"
+    assert agent.input[2].content == "INPUT_B_FIRST"
+    assert "file-2.txt" in agent.input[1].content and "file-4.txt" not in agent.input[1].content
+    assert "file-4.txt" in str(agent.input[3].content) and "file-2.txt" not in str(agent.input[3].content)
+    assert all("file-99.txt" not in str(message.content) for message in agent.input)
+    assert messages == original_messages
+    assert agent.input[3].content[:2] == messages[3].require_langchain_message().content
+
+
 @pytest.mark.parametrize("boundary", ["before_model", "after_tools", "after_model"])
 async def test_cancelled_steer_continues_real_graph_without_replaying_input(monkeypatch, boundary):
     """取消让位批次不重放输入或工具；模型后结束不产生额外模型调用。"""
@@ -155,6 +245,7 @@ async def test_cancelled_steer_continues_real_graph_without_replaying_input(monk
     from langchain.tools import tool
     from langchain_core.outputs import ChatGeneration, ChatResult
     from langgraph.checkpoint.memory import InMemorySaver
+
     from yuxi.modules.agents.services import runs
 
     cancelled = False
@@ -239,6 +330,7 @@ async def test_cancelled_steer_continues_real_graph_without_replaying_input(monk
     assert len(checkpoints) == (1 if boundary == "after_model" else 2)
     assert model.call_count == (2 if boundary == "after_tools" else 1)
     assert tool_calls == (1 if boundary == "after_tools" else 0)
+    assert all(state.metadata["yuxi_run_id"] == "run-1" and "run_id" not in state.metadata for state in checkpoints)
     messages = results[0].checkpoint.values["messages"]
     assert [message.content for message in messages if isinstance(message, HumanMessage)] == ["hello"]
     assert len([message for message in messages if isinstance(message, AIMessage)]) == model.call_count
@@ -264,7 +356,8 @@ async def test_cancelled_steer_continuation_keeps_extension_event_ids_unique(mon
                     "data": {"type": "yuxi.context_compression", "summary": f"segment-{self.calls}"},
                 },
             }
-            yield GraphExecutionResult(checkpoint=SimpleNamespace(values=state, tasks=()), steer_before_model=self.calls == 1)
+            checkpoint = SimpleNamespace(values=state, tasks=(), config={"configurable": {"checkpoint_id": "checkpoint-1"}})
+            yield GraphExecutionResult(checkpoint=checkpoint, steer_before_model=self.calls == 1)
 
     _patch_stream_scaffolding(monkeypatch, agent=Agent())
     monkeypatch.setattr(svc, "save_messages_from_langgraph_state", AsyncMock(side_effect=["running", "completed"]))
@@ -517,6 +610,7 @@ async def test_values_and_custom_events_use_explicit_extensions(monkeypatch):
     events = [
         native(1, {"artifacts": ["result.txt"], "todos": [{"task": "legacy"}], "messages": ["private prompt"]}, "values"),
         native(2, {"type": "yuxi.context_compression", "status": "started"}, "custom"),
+        native(3, {"type": "yuxi.model_retry", "attempt": 1, "delay_seconds": 2}, "custom"),
     ]
     events[0]["params"]["namespace"] = []
     agent = FakeAgent(events)
@@ -525,10 +619,13 @@ async def test_values_and_custom_events_use_explicit_extensions(monkeypatch):
     assert [event["type"] for event in output[:-1]] == [
         "yuxi.session.turn.state",
         "yuxi.session.turn.context_compression",
+        "yuxi.session.turn.model_retry",
     ]
     assert output[0]["agent_state"]["artifacts"] == ["result.txt"]
     assert "todos" not in output[0]["agent_state"]
     assert "private prompt" not in str(output[:-1])
+    assert output[2]["retry"] == {"type": "yuxi.model_retry", "attempt": 1, "delay_seconds": 2}
+    assert output[2]["yuxi"]["run_id"] == output[0]["yuxi"]["run_id"]
 
 
 async def test_foreign_explicit_thread_is_not_routed_to_parent(monkeypatch):
@@ -558,6 +655,50 @@ async def test_interrupt_settlement_binds_waitpoint_to_own_run(monkeypatch, mode
     assert saved.await_args.kwargs["waitpoint"]["kind"] == "answer"
 
 
+@pytest.mark.parametrize("outcome", ["completed", "interrupted", "failed"])
+async def test_terminal_paths_trigger_state_projection_once(monkeypatch, outcome):
+    """completed/interrupted 终态结算后各触发一次投影写主并复用内存 state；失败收尾不投影。"""
+    import yuxi.modules.agents.services.checkpoint_state as checkpoint_state
+
+    if outcome == "interrupted":
+        state = SimpleNamespace(
+            values={"artifacts": []},
+            tasks=[
+                SimpleNamespace(
+                    interrupts=[SimpleNamespace(value={"questions": [{"question_id": "q", "question": "Where?"}]})], result=None
+                )
+            ],
+        )
+        agent = FakeAgent(checkpoint=state)
+    else:
+        agent = FakeAgent(
+            events=text_events("done") if outcome == "completed" else [],
+            checkpoint=SimpleNamespace(values={"artifacts": []}, tasks=()),
+            error=RuntimeError("model boom") if outcome == "failed" else None,
+        )
+    _patch_stream_scaffolding(monkeypatch, agent=agent)
+    if outcome == "interrupted":
+        monkeypatch.setattr(svc, "save_messages_from_langgraph_state", AsyncMock(return_value="interrupted"))
+    project = AsyncMock()
+    monkeypatch.setattr(checkpoint_state, "project_agent_state_after_terminal", project)
+
+    events = [event async for event in execute("chat")]
+
+    if outcome == "failed":
+        assert events[-1].status == "failed"
+        project.assert_not_awaited()
+        return
+    kwargs = project.await_args.kwargs
+    assert project.await_count == 1
+    assert kwargs["uid"] == "user-1" and kwargs["thread_id"] == "thread-1" and kwargs["run_id"] == "run-1"
+    assert kwargs["values"] == {"artifacts": []}
+    assert kwargs["checkpoint_id"] == "checkpoint-1"
+    if outcome == "completed":
+        assert kwargs["interrupt_payload"] is None
+    else:
+        assert kwargs["interrupt_payload"] is not None
+
+
 async def test_slow_langfuse_flush_does_not_hold_run_completion(monkeypatch):
     """可选观测网络阻塞时，Run 收尾须在短时限内返回。"""
     release = threading.Event()
@@ -574,10 +715,12 @@ async def test_slow_langfuse_flush_does_not_hold_run_completion(monkeypatch):
 async def test_service_consumer_cancel_closes_real_graph(monkeypatch, mode):
     """真实图经 chat/resume 与 Worker 多层流后，消费侧取消仍关闭执行。"""
     from contextlib import aclosing
+
     from langgraph.checkpoint.memory import InMemorySaver
     from langgraph.config import get_stream_writer
     from langgraph.graph import END, START, MessagesState, StateGraph
     from langgraph.types import interrupt
+
     from yuxi.modules.agents.runtime.base import BaseAgent
     from yuxi.modules.agents.services.runner import RunContext, _consume_stream_with_cancel
 
@@ -632,7 +775,7 @@ async def test_service_consumer_cancel_closes_real_graph(monkeypatch, mode):
             prepared_execution=prepared_execution(),
             **kwargs,
             agent_slug="test-agent",
-            input_messages=[build_chat_input_message("hello")],
+            input_messages=[build_chat_input_message("hello").with_metadata({"message_id": 1})],
         )
         if mode == "chat"
         else svc.stream_agent_execution(

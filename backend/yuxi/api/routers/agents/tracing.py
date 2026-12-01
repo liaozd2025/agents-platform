@@ -5,6 +5,7 @@ from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from yuxi.api.dependencies.auth import get_db, get_superadmin_user
+from yuxi.api.routers.agents.feedback import require_platform_feedback_scope
 from yuxi.modules.agents.scope import ActorScope
 from yuxi.modules.agents.services.trace_links import get_feedback_turn_trace, get_thread_turn_trace
 from yuxi.modules.identity.models import User
@@ -41,7 +42,7 @@ async def retrieve_turn_trace(
 @trace_router.get("/system/agent-feedback/{feedback_id}/langfuse", response_model=TurnTraceLink)
 async def retrieve_feedback_trace(
     feedback_id: str,
-    scope: ActorScope = Depends(require_trace_scope),
+    scope: ActorScope = Depends(require_platform_feedback_scope),
     db: AsyncSession = Depends(get_db),
 ):
     """读取平台反馈所关联轮次的 Langfuse 地址。"""

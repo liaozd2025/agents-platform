@@ -15,6 +15,28 @@
         >
           <template #icon><RefreshCw :size="16" :class="{ 'yuxi-rotate': refreshing }" /></template>
         </a-button>
+        <a-dropdown :trigger="['click']" placement="bottomRight">
+          <a-button aria-label="更多账户操作" title="更多账户操作">
+            <template #icon><Ellipsis :size="16" /></template>
+          </a-button>
+          <template #overlay>
+            <a-menu>
+              <a-menu-item
+                key="password"
+                :disabled="userStore.isEnterpriseAccount"
+                :title="userStore.isEnterpriseAccount ? '企业账号请在统一身份服务中修改密码' : undefined"
+                @click="passwordModalOpen = true"
+              >
+                <template #icon><KeyRound :size="14" /></template>
+                修改密码
+              </a-menu-item>
+              <a-menu-item key="copy" :disabled="!userStore.uid" @click="copyIdentifier">
+                <template #icon><Copy :size="14" /></template>
+                复制用户 ID
+              </a-menu-item>
+            </a-menu>
+          </template>
+        </a-dropdown>
       </div>
     </div>
 
@@ -29,7 +51,7 @@
           >
             <div class="avatar-upload" :class="{ uploading: avatarUploading }">
               <FallbackAvatar
-                :src="userStore.avatar || avatarDefaultSrc"
+                :src="userStore.avatar"
                 :name="userStore.displayName"
                 :seed="userStore.uid || userStore.username"
                 kind="user"
@@ -115,15 +137,6 @@
                     /></template>
                     {{ identifierVisible ? '收起' : '查看 ID' }}
                   </a-button>
-                  <a-button
-                    type="text"
-                    size="small"
-                    :disabled="!userStore.uid"
-                    @click="copyIdentifier"
-                  >
-                    <template #icon><Copy :size="14" /></template>
-                    复制
-                  </a-button>
                 </div>
                 <code
                   v-if="userStore.isEnterpriseAccount && identifierVisible"
@@ -133,10 +146,6 @@
                 >
               </div>
             </div>
-            <div class="profile-row">
-              <span class="profile-label">密码</span>
-              <button type="button" class="editable-value" @click="openPasswordModal">修改密码</button>
-            </div>
           </div>
         </div>
 
@@ -144,8 +153,8 @@
           <div class="identity-item">
             <span class="identity-icon"><ShieldCheck :size="15" /></span>
             <span class="profile-label">权限</span>
-            <span class="profile-value">
-              {{ assignedRolesText }}
+            <span class="profile-value" :style="{ color: getRoleColor(userStore.isSuperAdmin ? 'superadmin' : userStore.isAdmin ? 'admin' : 'user') }">
+              {{ userRoleText }}
             </span>
           </div>
           <div class="identity-item">
@@ -158,62 +167,49 @@
       <UserConfigSettingsCard ref="userConfigRef" />
     </div>
 
-    <!-- 修改密码弹窗：由账户资料卡片里的「修改密码」按钮打开，走 PUT /api/auth/password（需填原密码） -->
-    <a-modal
-      v-model:open="passwordModalOpen"
-      title="修改密码"
-      :confirmLoading="changingPassword"
-      okText="保存新密码"
-      cancelText="取消"
-      :maskClosable="false"
-      width="420px"
-      class="password-modal"
-      @ok="submitPasswordChange"
-      @cancel="closePasswordModal"
-    >
-      <a-form layout="vertical" class="password-form" @submit.prevent>
-        <a-form-item label="原密码">
-          <a-input-password
-            v-model:value="passwordDraft.oldPassword"
-            :maxlength="64"
-            placeholder="请输入当前登录密码"
-            autocomplete="current-password"
-          />
-        </a-form-item>
-        <a-form-item label="新密码">
-          <a-input-password
-            v-model:value="passwordDraft.newPassword"
-            :maxlength="64"
-            :placeholder="`请输入新密码（至少 ${MIN_PASSWORD_LENGTH} 位）`"
-            autocomplete="new-password"
-          />
-        </a-form-item>
-        <a-form-item label="确认新密码">
-          <a-input-password
-            v-model:value="passwordDraft.confirmPassword"
-            :maxlength="64"
-            placeholder="请再次输入新密码"
-            autocomplete="new-password"
-            @press-enter="submitPasswordChange"
-          />
-        </a-form-item>
-      </a-form>
-    </a-modal>
+    <div class="settings-surface-card activity-card">
+      <div class="settings-header">
+        <div class="settings-header-copy">
+          <div class="settings-section-title">消息活动</div>
+          <p class="settings-section-description">近一年的消息数，包含用户消息、模型消息与工具消息。</p>
+        </div>
+      </div>
+      <DashboardActivityHeatmap
+        :data="activityData"
+        :loading="activityLoading"
+        value-key="message_count"
+        value-label="条消息"
+        total-unit="条消息"
+        aria-label="近一年消息活动"
+        empty-text="暂无消息记录"
+      />
+    </div>
+    <ChangePasswordModal v-model:open="passwordModalOpen" />
   </div>
 </template>
 
 <script setup>
 import UserConfigSettingsCard from '@/modules/settings/ui/UserConfigSettingsCard.vue'
-import { userApi } from '@/apis/user_api'
+import ChangePasswordModal from '@/modules/settings/ui/ChangePasswordModal.vue'
+import DashboardActivityHeatmap from '@/modules/dashboard/ui/DashboardActivityHeatmap.vue'
 
 import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { message } from 'ant-design-vue'
-import { Building2, RefreshCw, ShieldCheck, Upload, ChevronUp, ChevronDown, Copy } from '@lucide/vue'
-import { authApi } from '@/apis/auth_api.js'
+import {
+  Building2,
+  ChevronDown,
+  ChevronUp,
+  Copy,
+  Ellipsis,
+  KeyRound,
+  RefreshCw,
+  ShieldCheck,
+  Upload
+} from '@lucide/vue'
 import FallbackAvatar from '@/shared/ui/FallbackAvatar.vue'
 import { useUserStore } from '@/modules/identity'
-import { copyTextToClipboard } from '@/shared/lib/clipboard.js'
-import { generatePixelAvatar } from '@/shared/lib/pixelAvatar'
+import { userApi } from '@/apis/user_api'
+import { copyTextToClipboard } from '@/shared/lib/clipboard'
 
 const userStore = useUserStore()
 const avatarUploading = ref(false)
@@ -221,17 +217,7 @@ const refreshing = ref(false)
 const savingField = ref('')
 const editingField = ref('')
 const identifierVisible = ref(false)
-
-/** 复制当前账号标识，并反馈剪贴板写入结果。 */
-const copyIdentifier = async () => {
-  if (!userStore.uid) return
-  try {
-    await copyTextToClipboard(String(userStore.uid))
-    message.success('账号 ID 已复制')
-  } catch {
-    message.error('复制失败，请手动复制')
-  }
-}
+const passwordModalOpen = ref(false)
 const usernameInput = ref(null)
 const phoneInput = ref(null)
 const userConfigRef = ref(null)
@@ -242,21 +228,7 @@ const profileDraft = reactive({
   phone_number: ''
 })
 
-// 新密码最短长度，与后端 UserPasswordChange 的 min_length=8 保持一致
-const MIN_PASSWORD_LENGTH = 8
-const changingPassword = ref(false)
-const passwordModalOpen = ref(false)
-const passwordDraft = reactive({
-  oldPassword: '',
-  newPassword: '',
-  confirmPassword: ''
-})
-
-const avatarDefaultSrc = computed(() => (userStore.uid ? generatePixelAvatar(userStore.uid) : ''))
-
-const assignedRolesText = computed(
-  () => userStore.userRoles.map((role) => role.name).join('、') || '未分配角色'
-)
+const userRoleText = computed(() => userStore.userRoles.filter(role => role.is_active).map(role => role.name).join('、') || '未分配角色')
 
 const syncProfileDraft = () => {
   profileDraft.username = userStore.displayName || ''
@@ -350,61 +322,26 @@ const saveField = async (field) => {
   }
 }
 
-// 清空密码输入框，避免明文长期停留在页面上
-const resetPasswordDraft = () => {
-  passwordDraft.oldPassword = ''
-  passwordDraft.newPassword = ''
-  passwordDraft.confirmPassword = ''
-}
-
-// 打开弹窗前先清空，避免上次失败留下的内容被误提交
-const openPasswordModal = () => {
-  resetPasswordDraft()
-  passwordModalOpen.value = true
-}
-
-const closePasswordModal = () => {
-  passwordModalOpen.value = false
-  resetPasswordDraft()
-}
-
-const submitPasswordChange = async () => {
-  const oldPassword = passwordDraft.oldPassword
-  const newPassword = passwordDraft.newPassword
-
-  // 前端只做必要的即时提示，最终规则以后端校验为准
-  if (!oldPassword) {
-    message.error('请输入原密码')
-    return
-  }
-  if (newPassword.length < MIN_PASSWORD_LENGTH) {
-    message.error(`新密码至少 ${MIN_PASSWORD_LENGTH} 位`)
-    return
-  }
-  if (newPassword === oldPassword) {
-    message.error('新密码不能与原密码相同')
-    return
-  }
-  if (newPassword !== passwordDraft.confirmPassword) {
-    message.error('两次输入的新密码不一致')
-    return
-  }
-
-  changingPassword.value = true
+/** 复制原始账号标识，HTTP 环境复用项目的剪贴板实现。 */
+const copyIdentifier = async () => {
   try {
-    await authApi.changePassword({ old_password: oldPassword, new_password: newPassword })
-    // 成功后关闭弹窗并清空表单；当前登录态不受影响，下次登录使用新密码
-    message.success('密码修改成功')
-    closePasswordModal()
-  } catch (error) {
-    // 失败时保留弹窗，方便用户直接修正原密码。
-    // base.js 出于防泄露考虑会把后端 400 的 detail 统一替换成「请求参数错误」，
-    // 因此这里按状态码补一句本表单最常见的失败原因，否则用户不知道错在哪。
-    console.error('修改密码失败:', error)
-    const reason = error?.status === 400 ? '请确认原密码是否正确' : error.message || '请稍后重试'
-    message.error(`修改失败：${reason}`)
-  } finally {
-    changingPassword.value = false
+    await copyTextToClipboard(userStore.uid)
+    message.success('账号 ID 已复制')
+  } catch {
+    message.error('复制失败，请查看 ID 后手动复制')
+  }
+}
+
+const getRoleColor = (role) => {
+  switch (role) {
+    case 'superadmin':
+      return 'var(--gray-900)'
+    case 'admin':
+      return 'var(--color-primary-500)'
+    case 'user':
+      return 'var(--color-success-500)'
+    default:
+      return 'var(--gray-600)'
   }
 }
 
@@ -483,9 +420,6 @@ onMounted(loadMessageActivity)
     margin-top: 16px;
     background: var(--gray-25);
   }
-
-  // 安全设置相关样式已随「改成弹窗」移除：弹窗内容由 antd 挂到 body 下，
-  // 其表单样式写在根层级（见文件末尾 .password-form），不能嵌在 .account-settings 里。
 
   .profile-summary {
     display: flex;
@@ -676,24 +610,4 @@ onMounted(loadMessageActivity)
 
 }
 
-:deep(.spin) {
-  animation: spin 1s linear infinite;
-}
-
-// 修改密码弹窗的表单：弹窗由 antd 挂到 body 下，写成根层级选择器才能命中
-.password-form {
-  :deep(.ant-form-item) {
-    margin-bottom: 14px;
-  }
-}
-
-@keyframes spin {
-  from {
-    transform: rotate(0deg);
-  }
-
-  to {
-    transform: rotate(360deg);
-  }
-}
 </style>

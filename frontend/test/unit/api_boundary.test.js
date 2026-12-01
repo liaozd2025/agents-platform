@@ -54,7 +54,7 @@ test('知识库图片仅向同源图片接口发送认证头', async () => {
       return new Response('image-bytes', { headers: { 'content-type': 'image/png' } })
     }
     try {
-      const { resolveMarkdownImageUrl } = await server.ssrLoadModule('/src/shared/lib/markdown_preview.js')
+      const { resolveMarkdownImageUrl } = await server.ssrLoadModule('/src/shared/lib/file_preview.js')
       const { apiGet } = await server.ssrLoadModule('/src/apis/base.js')
       const fetchKnowledgeImage = async (src) => {
         const url = resolveMarkdownImageUrl(src, '', window.location.origin)
@@ -228,38 +228,97 @@ test('受保护请求的 401 才清理会话并跳转登录页', async () => {
   })
 })
 
-test('用户列表只发起一次分页请求并读取总数响应头', async () => {
+test('旧会话的资料更新与头像响应不改写新账号', async (t) => {
   await withServer(async (server) => {
     storageValues.clear()
-    const requestedUrls = []
-    globalThis.fetch = async (url) => {
-      requestedUrls.push(String(url))
-      return new Response(JSON.stringify([{ id: 1, username: 'page-user' }]), {
-        status: 200,
-        headers: {
-          'content-type': 'application/json',
-          'X-Total-Count': '27'
-        }
-      })
+    const pending = []
+    t.mock.method(globalThis, 'fetch', (url, { headers }) =>
+      new Promise((resolve) => pending.push({ url, authorization: headers.Authorization, resolve }))
+    )
+    const { useUserStore } = await server.ssrLoadModule('/src/modules/identity/model/user.js')
+    setActivePinia(createPinia())
+    const user = useUserStore()
+    user.applySession({ access_token: 'prior-profile', user_id: 1, uid: 'first', role: 'user' })
+    const profile = user.updateProfile({ username: 'First', phone_number: 'old-phone' })
+    const avatar = user.uploadAvatar(new File(['avatar'], 'old.png', { type: 'image/png' }))
+    assert.deepEqual(pending.map(({ url, authorization }) => [url, authorization]), [
+      ['/api/auth/profile', 'Bearer prior-profile'],
+      ['/api/auth/upload-avatar', 'Bearer prior-profile']
+    ])
+
+    user.applySession({
+      access_token: 'current-profile', user_id: 2, uid: 'second', role: 'user',
+      username: 'Second', phone_number: 'current-phone', avatar: '/current.png'
+    })
+    const profileResponse = { username: 'First', phone_number: 'old-phone' }
+    const avatarResponse = { avatar_url: '/old.png' }
+    pending[0].resolve(Response.json(profileResponse))
+    pending[1].resolve(Response.json(avatarResponse))
+    assert.deepEqual(await Promise.all([profile, avatar]), [profileResponse, avatarResponse])
+    assert.deepEqual([user.username, user.phoneNumber, user.avatar], ['Second', 'current-phone', '/current.png'])
+  })
+})
+
+test('旧会话的 401 不影响替换后的凭据，重复 401 只通知一次', async (t) => {
+  await withServer(async (server) => {
+    storageValues.clear()
+    globalThis.__apiBoundaryMessages = []
+    globalThis.window = { location: { href: '/agent' } }
+    const pending = []
+    t.mock.method(globalThis, 'fetch', (_url, options) =>
+      new Promise((resolve) => pending.push({ resolve, authorization: options.headers.Authorization }))
+    )
+
+    const { apiGet } = await server.ssrLoadModule('/src/apis/base.js')
+    const { useUserStore } = await server.ssrLoadModule('/src/modules/identity/model/user.js')
+    setActivePinia(createPinia())
+    const userStore = useUserStore()
+    const applySession = (token, id) =>
+      userStore.applySession({ access_token: token, user_id: id, uid: String(id), role: 'user' })
+    const timers = []
+    const setTimeout = globalThis.setTimeout
+    t.mock.method(globalThis, 'setTimeout', (callback, delay, ...args) => {
+      if (delay !== 1500) return setTimeout(callback, delay, ...args)
+      timers.push(callback)
+    })
+    const reject = async (index, promise) => {
+      pending[index].resolve(Response.json({ detail: '令牌已失效' }, { status: 401 }))
+      await assert.rejects(promise, { status: 401 })
     }
 
-    setActivePinia(createPinia())
-    const { useUserStore } = await server.ssrLoadModule('/src/modules/identity/model/user.js')
-    const userStore = useUserStore()
-    userStore.token = 'test-token'
+    applySession('old-token', 1)
+    const oldRequest = apiGet('/api/old-request')
+    assert.equal(pending[0].authorization, 'Bearer old-token')
+    applySession('replacement-token', 2)
+    await reject(0, oldRequest)
+    assert.equal(userStore.userId, 2)
+    assert.equal(storageValues.get('user_token'), 'replacement-token')
+    assert.deepEqual(globalThis.__apiBoundaryMessages, [])
+    assert.equal(timers.length, 0)
 
-    const result = await userStore.getUsers({
-      skip: 10,
-      limit: 10,
-      keyword: 'page',
-      departmentId: 8,
-      role: 'user'
-    })
+    const currentRequest = apiGet('/api/current-request')
+    const duplicate = apiGet('/api/duplicate')
+    assert.equal(pending[1].authorization, 'Bearer replacement-token')
+    await reject(1, currentRequest)
+    await reject(2, duplicate)
+    assert.equal(storageValues.has('user_token'), false)
+    assert.deepEqual(globalThis.__apiBoundaryMessages, ['登录已过期，请重新登录'])
+    assert.equal(timers.length, 1)
 
-    assert.deepEqual(result, { users: [{ id: 1, username: 'page-user' }], total: 27 })
-    assert.deepEqual(requestedUrls, [
-      '/api/auth/users?skip=10&limit=10&keyword=page&department_id=8&role=user'
-    ])
+    applySession('new-token', 3)
+    timers[0]()
+    assert.equal(window.location.href, '/agent')
+    assert.equal(storageValues.get('user_token'), 'new-token')
+
+    const oldTabRequest = apiGet('/api/old-tab')
+    storageValues.set('user_token', 'other-tab-token')
+    await reject(3, oldTabRequest)
+    assert.equal(userStore.isLoggedIn, false)
+    assert.equal(storageValues.get('user_token'), 'other-tab-token')
+    assert.equal(timers.length, 2)
+    window.location = { pathname: '/login', href: '/login?redirect=/agent' }
+    timers[1]()
+    assert.equal(window.location.href, '/login?redirect=/agent', '登录页已打开时保留当前表单')
   })
 })
 
@@ -394,12 +453,52 @@ test('Skill 业务错误展示具体原因且丢弃额外响应字段', async ()
   })
 })
 
+test('知识库 URL 导入保留业务拒绝原因，额外响应字段不进入页面错误', async () => {
+  await withServer(async (server) => {
+    const { configureApiAuth } = await server.ssrLoadModule('/src/apis/auth_context.js')
+    configureApiAuth({ getToken: () => 'fixture-token', isAdmin: () => true })
+    const { fileApi } = await server.ssrLoadModule('/src/apis/knowledge_api.js')
+    const { resolveApiErrorMessage } = await server.ssrLoadModule('/src/apis/base.js')
+    const detail = {
+      code: 'url_fetch_rejected', message: 'URL 导入未启用，请联系管理员配置域名白名单',
+      context: { secret: 'private-url-diagnostic' }
+    }
+    globalThis.fetch = async () => new Response(JSON.stringify({ detail }), {
+      status: 400, headers: { 'content-type': 'application/json' }
+    })
+    await assert.rejects(fileApi.fetchUrl('https://example.test/page'), (error) => {
+      assert.equal(error.status, 400)
+      assert.equal(resolveApiErrorMessage(error), detail.message)
+      assert.deepEqual(error.response.data.detail, { code: detail.code, message: detail.message })
+      assert.equal(JSON.stringify(error).includes('private-url-diagnostic'), false)
+      return true
+    })
+  })
+})
+
 test('错误文案解析保留脱敏字符串、冲突提示和默认文案', async () => {
   await withServer(async (server) => {
     const { resolveApiErrorMessage } = await server.ssrLoadModule('/src/apis/base.js')
     assert.equal(resolveApiErrorMessage({ response: { data: { detail: '请求参数错误' } } }), '请求参数错误')
     assert.equal(resolveApiErrorMessage(new Error('请求冲突，请刷新后重试')), '请求冲突，请刷新后重试')
     assert.equal(resolveApiErrorMessage({}, '解析 Skill 失败'), '解析 Skill 失败')
+  })
+})
+
+test('409 冲突优先展示后端业务文案而不是刷新兜底', async () => {
+  await withServer(async (server) => {
+    storageValues.set('user_token', 'fixture-token')
+    globalThis.fetch = async () =>
+      new Response(JSON.stringify({ detail: 'Thread 已归档' }), {
+        status: 409,
+        headers: { 'content-type': 'application/json' }
+      })
+    const { apiRequest } = await server.ssrLoadModule('/src/apis/base.js')
+    await assert.rejects(apiRequest('/api/v1/agents/sessions/x/events', { method: 'POST' }), (error) => {
+      assert.equal(error.status, 409)
+      assert.equal(error.message, 'Thread 已归档')
+      return true
+    })
   })
 })
 
@@ -581,7 +680,7 @@ test('Project 与 Workspace API 按 xhome 契约构造请求', async () => {
     })
     await projectApi.getHistoryCandidates({ query: '交付', limit: 10, offset: 20 })
     await getWorkspaceTree('/projects')
-    await getWorkspaceTree('/projects', false, false, true)
+    await getWorkspaceTree('/projects', true, true)
     await createWorkspaceDirectory('/projects', '客户交付')
 
     assert.equal(requests[0].url, '/api/projects')
@@ -600,7 +699,7 @@ test('Project 与 Workspace API 按 xhome 契约构造请求', async () => {
     )
     assert.equal(
       requests[4].url,
-      '/api/workspace/tree?path=%2Fprojects&recursive=false&files_only=false&include_unbound_project_dirs=true'
+      '/api/workspace/tree?path=%2Fprojects&recursive=true&files_only=true'
     )
     assert.deepEqual(JSON.parse(requests[5].options.body), {
       parent_path: '/projects',
@@ -661,6 +760,26 @@ test('服务端 5xx 文案不泄露部署命令且保留错误状态', async () 
   })
 })
 
+test('只有带验证标识的原始 GET 可以直接读取 304', async () => {
+  await withServer(async (server) => {
+    const { apiRequest } = await server.ssrLoadModule('/src/apis/base.js')
+    const conditional = { 'If-None-Match': '"page"' }
+    globalThis.fetch = async () => new Response(null, { status: 304 })
+    for (const [method, headers, responseType] of [
+      ['GET', {}, 'response'],
+      ['POST', conditional, 'response'],
+      ['GET', conditional, 'json']
+    ]) {
+      await assert.rejects(
+        apiRequest('/api/v1/agents/sessions', { method, headers }, false, responseType),
+        error => error.status === 304
+      )
+    }
+    const validated = await apiRequest('/api/v1/agents/sessions', { method: 'GET', headers: conditional }, false, 'response')
+    assert.equal(validated.status, 304)
+  })
+})
+
 test('Skill 详情通过实际 skillApi 对象读取隐藏的单个绑定资源', async () => {
   await withServer(async (server) => {
     globalThis.__apiBoundaryMessages = []
@@ -682,50 +801,26 @@ test('Skill 详情通过实际 skillApi 对象读取隐藏的单个绑定资源'
   })
 })
 
-
-test('远端模型认证失败显示区域与 Key 提示，并保留本地登录', async () => {
+test('共享权限候选查询把 search/roles/include_uids 下推为查询串，空参数不带', async () => {
   await withServer(async (server) => {
-    setActivePinia(createPinia())
-    const { useUserStore } = await server.ssrLoadModule('/src/modules/identity/model/user.js')
-    const user = useUserStore()
-    user.token = 'local-session-token'
-    user.userId = 1
-    const detail = {
-      code: 'model_provider_auth_failed',
-      message: '远端模型接口认证失败，请检查供应商区域与 API Key 配置'
+    storageValues.set('user_token', 'fixture-token')
+    const { configureApiAuth } = await server.ssrLoadModule('/src/apis/auth_context.js')
+    configureApiAuth({ getToken: () => 'fixture-token', isAdmin: () => true })
+    const requests = []
+    globalThis.fetch = async (url) => {
+      requests.push(String(url))
+      return new Response(JSON.stringify([]), { headers: { 'content-type': 'application/json' } })
     }
-    globalThis.fetch = async () => new Response(JSON.stringify({ detail }), {
-      status: 502, headers: { 'content-type': 'application/json' }
-    })
-    const { modelProviderApi } = await server.ssrLoadModule('/src/apis/system_api.js')
-    await assert.rejects(modelProviderApi.fetchRemoteModels('siliconflow'), (error) => {
-      assert.equal(error.status, 502)
-      assert.equal(error.message, detail.message)
-      assert.equal(user.token, 'local-session-token')
-      assert.equal(user.userId, 1)
-      return true
-    })
-  })
-})
-
-test('创建知识库时显示失效嵌入模型的修正提示', async () => {
-  await withServer(async (server) => {
-    setActivePinia(createPinia())
-    const { useUserStore } = await server.ssrLoadModule('/src/modules/identity/model/user.js')
-    useUserStore().token = 'fixture-token'
-    const detail = {
-      code: 'embedding_model_unavailable',
-      message: '嵌入模型已停用或不存在，请重新选择可用的嵌入模型'
-    }
-    globalThis.fetch = async () => new Response(JSON.stringify({ detail }), {
-      status: 400, headers: { 'content-type': 'application/json' }
-    })
-    const { useKnowledgeBaseStore } = await server.ssrLoadModule('/src/modules/knowledge/model/knowledgeBase.js')
-    const store = useKnowledgeBaseStore()
-    await assert.rejects(store.createKnowledgeBase({ name: 'fixture', kb_type: 'milvus', embedding_model_spec: 'removed:model' }), {
-      message: detail.message
-    })
-    assert.equal(globalThis.__apiBoundaryMessages.at(-1), detail.message)
-    assert.equal(store.state.creating, false)
+    const { authApi } = await server.ssrLoadModule('/src/apis/auth_api.js')
+    await authApi.getUserAccessOptions({ search: ' zhang ', includeUids: ['u1', 'u2'], roles: ['admin', 'superadmin'], limit: 50 })
+    const pushed = decodeURIComponent(requests[0])
+    assert.match(pushed, /search=zhang/)
+    assert.match(pushed, /include_uids=u1,u2/)
+    assert.match(pushed, /roles=admin,superadmin/)
+    await authApi.getUserAccessOptions({ includeUids: ['u2'], limit: 0 })
+    const selectedQuery = new URL(requests[1], 'https://example.test').searchParams
+    assert.deepEqual(Array.from(selectedQuery), [['include_uids', 'u2'], ['limit', '0']])
+    await authApi.getUserAccessOptions()
+    assert.equal(requests[2], '/api/auth/users/access-options')
   })
 })

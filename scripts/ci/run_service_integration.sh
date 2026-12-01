@@ -45,14 +45,26 @@ if [[ -n "${CI_TEST_REPORT_DIR:-}" ]]; then
     report_args=("--junitxml=${CI_TEST_REPORT_DIR}/service-integration.xml" --durations=20 --durations-min=1.0)
 fi
 uv run --locked --group test pytest \
+    test/integration/api/test_builtin_skill_access.py \
+    test/integration/api/test_abridge_plugin_visibility.py \
+    test/integration/api/test_session_mention_resources.py \
+    test/integration/services/test_agent_plugin_migration.py \
+    test/integration/services/test_agent_state_projection_flow.py \
+    test/integration/services/test_plugin_content_sync.py \
     test/integration/api/test_error_information_boundary.py \
-    test/integration/identity/test_managed_app_user_scope.py \
+    test/integration/api/test_viewer_filesystem_router.py::test_viewer_download_preserves_range_protocol_and_removes_prepared_file \
+    test/integration/api/test_knowledge_url_import_options.py \
+    test/integration/api/test_managed_abridge_browser.py \
+    test/integration/api/test_personal_abridge_browser.py \
     test/integration/api/test_dashboard_usage.py \
     test/integration/api/test_dashboard_organization_scope.py \
     test/integration/api/test_session_history.py \
     test/integration/api/test_knowledge_creation_model_error.py \
     test/integration/api/test_provider_remote_auth_error.py \
     test/integration/api/test_scheduled_agent_history.py \
+    test/integration/services/test_scheduled_agent_repository.py \
+    test/integration/services/test_scheduled_task_plans.py \
+    test/integration/services/test_schedule_tool_scope.py \
     test/integration/api/test_sandbox_runner_health.py \
     test/integration/services/test_app_initialization.py \
     test/integration/services/test_schema_migration_version.py \
@@ -62,13 +74,14 @@ uv run --locked --group test pytest \
     test/integration/services/test_runtime_role_loading.py \
     test/integration/mcp/test_http_origin.py \
     test/integration/services/test_thread_priority_inputs.py \
+    test/integration/services/test_domain_error_consumers.py::test_arq_worker_persists_domain_rejection_without_http_prefix \
     test/integration/services/test_agent_dispatch_receipts.py \
     test/integration/services/test_agent_stop_recovery.py \
     test/integration/services/test_session_title_generation.py \
     test/integration/services/test_session_mentions.py \
     test/integration/services/test_agent_run_lease.py \
-    test/integration/services/test_run_attempt_retry_budget.py \
-    test/integration/services/test_checkpoint_setup_connection.py \
+    test/integration/services/test_session_stream_metrics.py \
+    test/integration/services/test_checkpoint_retention.py \
     test/integration/services/test_agent_run_manifest_and_attempts.py \
     test/integration/services/test_run_admission.py \
     test/integration/services/test_agent_feedback.py \
@@ -78,9 +91,10 @@ uv run --locked --group test pytest \
     test/integration/services/test_knowledge_projection_integrity.py \
     test/integration/services/test_knowledge_metadata_boundary.py \
     test/integration/services/test_knowledge_evaluation_reads.py \
-    test/integration/services/test_knowledge_directory_migration.py \
+    test/integration/services/test_knowledge_evaluation_cancel.py \
     test/integration/services/test_database_relation_integrity.py \
     test/integration/services/test_database_access_paths.py \
+    test/integration/services/test_managed_project_allocation.py \
     test/integration/services/test_mcp_oauth.py \
     test/integration/services/test_mcp_delegation_lifecycle.py \
     test/integration/services/test_arq_worker_dispatch.py \

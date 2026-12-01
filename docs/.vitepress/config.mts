@@ -67,7 +67,7 @@ export default defineConfig({
           { text: '开发智能体后端', link: '/agents/agent-backend-development' },
           { text: '工具系统', link: '/agents/tools-system' },
           { text: '中间件', link: '/agents/middleware' },
-          { text: '外部知识库 MCP', link: '/agents/knowledge-mcp' },
+          { text: '开发插件', link: '/agents/plugin-development' },
           { text: 'Skills 管理', link: '/agents/skills-management' },
           { text: 'MCP 集成', link: '/agents/mcp-integration' },
           { text: '会话协作', link: '/agents/session-cooperation' },
@@ -110,6 +110,7 @@ export default defineConfig({
           { text: 'Agents Public API', link: '/advanced/agents-public-api' },
           { text: 'Web 反馈接口', link: '/advanced/agent-feedback' },
           { text: 'OIDC 认证', link: '/advanced/third-party-auth' },
+          { text: 'aBridge 设备接入', link: '/advanced/abridge' },
           { text: '按用户统计模型用量', link: '/advanced/model-usage-tracking' },
           { text: '旧 OA 用户与部门同步', link: '/advanced/oa-user-department-sync' },
           { text: '旧 OA 用户独立登录', link: '/advanced/oa-standalone-login' },
@@ -136,6 +137,8 @@ export default defineConfig({
               { text: '文档编写与维护', link: '/develop-guides/documentation-guidelines' },
               { text: '界面设计规范', link: '/develop-guides/design' },
               { text: '版本变更记录', link: '/develop-guides/changelog' },
+              { text: '0.8.1 候选更新说明', link: '/develop-guides/releases/0.8.1' },
+              { text: '0.8.1 架构沿革与清理评估', link: '/develop-guides/releases/0.8.1-history' },
               { text: '0.8.0 更新说明', link: '/develop-guides/releases/0.8.0' },
               { text: '开发路线图', link: '/develop-guides/roadmap' }
             ]

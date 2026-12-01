@@ -48,3 +48,29 @@ test('扩展列表正确让位给知识库详情、编辑与评估路由，兼�
     }
   }
 })
+
+
+test('普通账号可进入个人 MCP，管理按钮只对授权账号显示', async (t) => {
+  globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} }
+  globalThis.document = { compatMode: 'CSS1Compat', documentElement: { classList: { add() {}, remove() {} } } }
+  globalThis.getComputedStyle = () => ({ getPropertyValue: () => '' })
+  const server = await createTestServer({ server: { middlewareMode: true } })
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  t.after(async () => { disposePinia(pinia); await server.close(); delete globalThis.localStorage; delete globalThis.document; delete globalThis.getComputedStyle })
+  const { useUserStore } = await server.ssrLoadModule('/src/modules/identity/model/user.js')
+  const user = useUserStore()
+  user.token = 'fixture'
+  const { default: Extensions } = await server.ssrLoadModule('/src/pages/ExtensionsView.vue')
+  const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/extensions', component: Extensions }] })
+  await router.push('/extensions?tab=mcp')
+  for (const [permissions, manage] of [[[], false], [['mcp:manage'], true]]) {
+    user.effectivePermissions = permissions
+    const app = createSSRApp({ render: () => h(RouterView) })
+    app.use(pinia).use(router).use(Antd)
+    const html = await renderToString(app)
+    assert.match(html, /搜索连接器/)
+    assert.equal(html.includes('新增连接器'), manage)
+    assert.equal(router.currentRoute.value.query.tab, 'mcp')
+  }
+})

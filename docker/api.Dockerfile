@@ -20,14 +20,9 @@ RUN npm config set registry https://registry.npmmirror.com --global \
     && npm install --global --ignore-scripts --no-audit --no-fund @antv/mcp-server-chart@0.9.10 \
     && npm cache clean --force
 
-# 设置代理和时区，更换镜像源，安装系统依赖 - 合并为一个RUN减少层数
+# 设置时区并使用基础镜像的软件源安装系统依赖
 RUN set -ex \
-    # (A) 设置时区
     && ln -snf /usr/share/zoneinfo/$TZ /etc/localtime && echo $TZ > /etc/timezone \
-    # (B) 替换清华源 (针对 Debian Bookworm 的新版格式)
-    && sed -i 's|deb.debian.org|mirrors.tuna.tsinghua.edu.cn|g' /etc/apt/sources.list.d/debian.sources \
-    && sed -i 's|security.debian.org/debian-security|mirrors.tuna.tsinghua.edu.cn/debian-security|g' /etc/apt/sources.list.d/debian.sources \
-    # (C) 安装必要的系统库
     && apt-get update \
     && apt-get install -y --no-install-recommends --fix-missing \
         curl \
@@ -38,10 +33,6 @@ RUN set -ex \
         libpq5 \
         libsm6 \
         libxext6 \
-        libreoffice-calc-nogui \
-        libreoffice-impress-nogui \
-        libreoffice-writer-nogui \
-    # (D) 清理垃圾，减小体积
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
 
@@ -58,7 +49,7 @@ COPY --chown=0:0 backend/yuxi /app/yuxi
 RUN find /app/yuxi -type d -exec chmod 0755 {} + \
     && find /app/yuxi -type f -exec chmod 0644 {} +
 
-# 如果网络还是不好，可以在后面添加 --index-url https://pypi.tuna.tsinghua.edu.cn/simple
+# 依赖版本与发行文件下载地址由锁文件固定。
 RUN uv sync --no-cache --group test --no-dev --frozen
 
 COPY --chown=0:0 --chmod=0755 docker/api-entrypoint.sh /usr/local/bin/yuxi-entrypoint

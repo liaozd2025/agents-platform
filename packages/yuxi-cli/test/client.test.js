@@ -54,10 +54,42 @@ test("uses Public v1 knowledge paths, bodies, and bearer authentication", async 
   assert.deepEqual(JSON.parse(seen[4].body), { kb_id: "kb 1", file_id: "file/1", patterns: ["needle"], use_regex: false, case_sensitive: false, max_windows: 5, window_size: 80 });
 });
 
+test("joins FastAPI validation messages when detail is an array", async () => {
+  await withServer((_request, response) => json(response, 422, { detail: [{ loc: ["body", "name"], msg: "field required", type: "missing" }, { msg: "value error" }] }), async url => {
+    const client = new Client({ name: "test", url, apiKey: "yxkey_test" });
+    await assert.rejects(() => client.request("/error"), error => error.status === 422 && error.message === "field required；value error");
+  });
+});
+
 test("maps structured HTTP errors without hiding the server status", async () => {
   await withServer((_request, response) => json(response, 422, { detail: { error: "invalid_input", message: "bad request" } }), async url => {
     const client = new Client({ name: "test", url, apiKey: "yxkey_test" });
     await assert.rejects(() => client.request("/error"), error => error.status === 422 && error.code === "invalid_input" && error.message === "invalid_input: bad request");
+  });
+});
+
+test("拒绝将成功返回的 HTML 当作空事件流", async () => {
+  await withServer((_request, response) => {
+    response.writeHead(200, { "Content-Type": "text/html" });
+    response.end("<!doctype html><title>Login</title>");
+  }, async url => {
+    const client = new Client({ name: "test", url });
+    await assert.rejects(Array.fromAsync(client.events("session")), {
+      message: "服务未返回有效的 SSE 事件流",
+      status: 200,
+    });
+  });
+});
+
+test("读取带字符集参数的 SSE 事件流", async () => {
+  await withServer((_request, response) => {
+    response.writeHead(200, { "Content-Type": "text/event-stream; charset=utf-8" });
+    response.end('id: cursor\ndata: {"text":"你好"}\n\n');
+  }, async url => {
+    const client = new Client({ name: "test", url });
+    assert.deepEqual(await Array.fromAsync(client.events("session")), [
+      { id: "cursor", data: '{"text":"你好"}' },
+    ]);
   });
 });
 

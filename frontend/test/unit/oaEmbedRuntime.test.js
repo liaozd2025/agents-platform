@@ -109,7 +109,7 @@ test('真实 OA bridge 在续期、401 重新授权和卸载时清理 Store 并�
       data: { type: 'login-params', data: { userInfo: { account: 'user' } } } })
     await login()
     assert.equal(state.isAuthorized.value, true)
-    store.upsertThread({ id: 'old', yuxi: {} })
+    store.threads.push({ id: 'old', yuxi: {} })
     renewalCallbacks.at(-1)()
     assert.equal(state.isAuthorized.value, false)
     assert.deepEqual(store.threads, [])
@@ -122,7 +122,7 @@ test('真实 OA bridge 在续期、401 重新授权和卸载时清理 Store 并�
     assert.equal(messages.length, previousCount + 1)
     assert.equal(messages.at(-1).type, 'request-login-params')
     await login()
-    store.upsertThread({ id: 'last', yuxi: {} })
+    store.threads.push({ id: 'last', yuxi: {} })
     app.unmount()
     app = null
     assert.equal(messageListener, null)

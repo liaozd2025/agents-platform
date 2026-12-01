@@ -83,19 +83,6 @@ class ProjectRepository:
         result = await self.db.scalars(select(Project.workdir_path).where(Project.uid == str(uid)))
         return set(result.all())
 
-    async def list_selectable_workdir_paths_for_user(self, uid: str) -> list[str]:
-        """列出用户已选择 Project 的去重 Workdir 路径。"""
-        result = await self.db.execute(
-            select(Project.workdir_path)
-            .where(
-                Project.uid == str(uid),
-                Project.selection_status == "selectable",
-                Project.status == "active",
-            )
-            .distinct()
-        )
-        return list(result.scalars().all())
-
     async def list_history_candidates(self, uid: str) -> list[tuple[Session, str]]:
         """列出可解析实际 Workdir 的普通历史对话。"""
         result = await self.db.execute(

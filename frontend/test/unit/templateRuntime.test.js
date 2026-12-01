@@ -114,7 +114,7 @@ test('账户真实模板显示企业标识，复制成功和失败均有反馈',
   assert.match(html, /账户设置/)
   assert.match(html, /oidc:test-account/)
   assert.match(html, /lucide-chevron-up/)
-  assert.match(html, /lucide-copy/)
+  // 复制命令位于操作菜单中，下方通过实际调用检查剪贴板结果。
   const previousNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
   globalThis.window = { isSecureContext: true }
   const clipboard = { writeText: async (value) => copied.push(value) }
@@ -152,6 +152,6 @@ test('账户真实模板显示企业标识，复制成功和失败均有反馈',
   await state.copyIdentifier()
   assert.equal(fallbackCalls, 2)
   assert.equal(attached, null)
-  assert.deepEqual(errors, ['复制失败，请手动复制'])
+  assert.deepEqual(errors, ['复制失败，请查看 ID 后手动复制'])
   assert.deepEqual(warnings, [])
 })

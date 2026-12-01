@@ -23,7 +23,9 @@ from yuxi.modules.knowledge.evaluation.benchmark_generation import (
     normalize_generation_concurrency_count,
     normalize_graph_expand_top_k,
 )
-from yuxi.modules.knowledge.evaluation.evaluator import aggregate_metrics, evaluate_question
+from yuxi.modules.knowledge.evaluation.evaluator import EVALUATION_MODEL_KEYS, aggregate_metrics, evaluate_question
+from yuxi.modules.knowledge.evaluation.metrics import normalize_chunk_id
+from yuxi.modules.knowledge.factory import KnowledgeBaseFactory
 from yuxi.modules.knowledge.repositories.bases import KnowledgeBaseRepository
 from yuxi.modules.knowledge.repositories.chunks import KnowledgeChunkRepository
 from yuxi.modules.knowledge.repositories.evaluation import (
@@ -42,7 +44,9 @@ from yuxi.modules.knowledge.repositories.evaluation import (
     finish_rag_evaluation_job as finish_rag_evaluation_job,
 )
 from yuxi.modules.knowledge.runtime import knowledge_base as kb_manager
+from yuxi.modules.knowledge.services.retrieval import normalize_query_overrides, require_file_ids_in_kb
 from yuxi.modules.models import select_model
+from yuxi.shared.errors import InvalidInputError
 
 if TYPE_CHECKING:
     from yuxi.workers.background_job_context import BackgroundJobContext
@@ -50,6 +54,11 @@ from yuxi.modules.background_jobs.dispatch import dispatch_job, register_job_in_
 from yuxi.shared.datetime import format_utc_datetime, utc_now
 
 DATASET_PERSIST_BATCH_SIZE = max(1, int(os.getenv("YUXI_DATASET_PERSIST_BATCH_SIZE") or 1))
+
+
+def format_stale_gold_chunk_warning(count: int) -> str:
+    """生成参考块失效提示：对应 chunk 已不在当前知识库，相关题目不计入检索指标。"""
+    return f"{count} 个参考块已失效，对应文件可能重新入库过或分块参数已变化，相关题目未计入检索指标"
 
 
 class _DatasetAlreadyCompleted(RuntimeError):
@@ -483,6 +492,20 @@ class EvaluationService:
 
     # ---------- 评估运行：启动与执行 ----------
 
+    @staticmethod
+    def _evaluation_model_values(model_config: dict) -> dict[str, str]:
+        """取出评估自己的模型标识。检索键留给查询参数声明校验。"""
+
+        values = {}
+        for key in EVALUATION_MODEL_KEYS:
+            if key not in model_config:
+                continue
+            value = model_config[key]
+            if not isinstance(value, str) or not value.strip() or len(value) > 200:
+                raise InvalidInputError(f"{key} 必须是模型标识")
+            values[key] = value.strip()
+        return values
+
     async def run_evaluation(
         self,
         kb_id: str,
@@ -502,6 +525,7 @@ class EvaluationService:
 
             # 检索配置失败不阻断启动：回退为空配置，仅叠加显式传入的 model_config
             retrieval_config = {}
+            kb_row = None
             try:
                 kb_row = await self.kb_repo.get_by_kb_id(kb_id)
                 query_params = (kb_row.query_params if kb_row else None) or {}
@@ -513,7 +537,17 @@ class EvaluationService:
                 logger.error(f"获取知识库检索配置失败: {e}")
 
             if model_config:
-                retrieval_config.update(model_config)
+                if not isinstance(model_config, dict):
+                    raise InvalidInputError("检索参数必须是对象")
+                retrieval_config.update(self._evaluation_model_values(model_config))
+                retrieval_overrides = {key: value for key, value in model_config.items() if key not in EVALUATION_MODEL_KEYS}
+                if retrieval_overrides:
+                    kb_type = (getattr(kb_row, "kb_type", None) if kb_row else None) or "milvus"
+                    kb_class = KnowledgeBaseFactory.get_kb_class(kb_type)
+                    guarded = normalize_query_overrides(kb_class, retrieval_overrides)
+                    if "file_ids" in guarded:
+                        await require_file_ids_in_kb(kb_id, guarded["file_ids"])
+                    retrieval_config.update(guarded)
 
             job_payload = {
                 "run_id": run_id,
@@ -582,32 +616,53 @@ class EvaluationService:
                     except Exception as e:
                         logger.error(f"Failed to load judge LLM: {e}")
 
+            # 参考块按去掉代次后缀后的 id 核对当前知识库，已失效的题不计入检索指标，避免以 0 分混入平均值
+            current_chunk_ids = set()
+            if dataset_row.has_gold_chunks:
+                current_chunk_ids = {normalize_chunk_id(chunk_id) for chunk_id in await self.chunk_repo.list_chunk_ids_by_kb_id(kb_id)}
+            stale_gold_chunk_count = 0
+
             all_retrieval_metrics = []
             all_answer_metrics = []
             total_items = len(dataset_items)
 
             for index, item in enumerate(dataset_items):
-                await context.raise_if_cancelled()
                 # 进度契约：逐题评估映射到 10~90 区间，聚合与收尾占用其后区间
                 progress = 10 + (index / total_items) * 80
                 await context.set_progress(progress, f"评估 {index + 1}/{total_items}")
+                await context.raise_if_cancelled()
 
                 question_data = {
                     "query": item.query_text,
                     "gold_chunk_ids": item.gold_chunk_ids or [],
                     "gold_answer": item.gold_answer,
                 }
+                # 有失效参考块时整题跳过检索评分，答案评估和检索明细仍正常生成。
+                item_stale_chunk_count = 0
+                if dataset_row.has_gold_chunks:
+                    for chunk_id in question_data["gold_chunk_ids"]:
+                        if normalize_chunk_id(str(chunk_id)) not in current_chunk_ids:
+                            item_stale_chunk_count += 1
+                score_retrieval = dataset_row.has_gold_chunks and bool(question_data["gold_chunk_ids"]) and item_stale_chunk_count == 0
+
                 question_result = await evaluate_question(
                     kb_id=kb_id,
                     question_data=question_data,
                     retrieval_config=retrieval_config,
-                    has_gold_chunks=dataset_row.has_gold_chunks,
+                    has_gold_chunks=score_retrieval,
                     has_gold_answers=dataset_row.has_gold_answers,
                     judge_llm=judge_llm,
                     select_model_fn=select_model,
+                    cancel_cb=context.raise_if_cancelled,
                 )
+                await context.raise_if_cancelled()
 
-                if dataset_row.has_gold_chunks and question_data.get("gold_chunk_ids"):
+                if item_stale_chunk_count:
+                    stale_gold_chunk_count += item_stale_chunk_count
+                    detail_metrics = question_result["detail"]["metrics"]
+                    detail_metrics["stale_gold_chunk_count"] = item_stale_chunk_count
+                    detail_metrics["warning"] = format_stale_gold_chunk_warning(item_stale_chunk_count)
+                elif score_retrieval:
                     all_retrieval_metrics.append(question_result["retrieval_scores"])
                 if dataset_row.has_gold_answers and question_data.get("gold_answer") and judge_llm:
                     all_answer_metrics.append(question_result["answer_scores"])
@@ -627,6 +682,11 @@ class EvaluationService:
 
             await context.set_progress(95, "计算最终指标")
             overall_metrics, overall_score = aggregate_metrics(all_retrieval_metrics, all_answer_metrics, include_overall_score=True)
+            if stale_gold_chunk_count:
+                warning = format_stale_gold_chunk_warning(stale_gold_chunk_count)
+                logger.warning(f"评估 {run_id}: {warning}")
+                overall_metrics["stale_gold_chunk_count"] = stale_gold_chunk_count
+                overall_metrics["warning"] = warning
             await context.raise_if_cancelled()
             await context.set_progress(100, "完成")
             return {
@@ -738,12 +798,21 @@ class EvaluationService:
         }
 
     async def delete_run(self, kb_id: str, run_id: str) -> None:
+        """原子删除评估及逐题结果，并登记关联活跃作业的取消意图。"""
         if not re.match(r"^run_[a-f0-9]{8}$", run_id):
             raise ValueError("Invalid run_id format")
-        row = await self.eval_repo.get_run(run_id)
-        if row is None or row.kb_id != kb_id:
-            raise ValueError("Run not found")
-        await self.eval_repo.delete_run(run_id)
+
+        job = await self.job_repo.find_latest_by_payload(
+            job_type="rag_evaluation",
+            payload_match={"run_id": run_id, "kb_id": kb_id},
+            statuses={"pending", "running"},
+        )
+        async with pg_manager.get_async_session_context() as session:
+            # 与 worker 写入和终态钩子保持相同的加锁顺序。
+            if job is not None:
+                await self.job_repo.request_cancel_in_session(session, job.id)
+            if not await self.eval_repo.delete_run_in_session(session, kb_id, run_id):
+                raise ValueError("Run not found")
         logger.info(f"成功删除评估运行: {run_id}")
 
     # ---------- 内部辅助：只读进度投影 ----------
@@ -772,7 +841,7 @@ class EvaluationService:
                 data=data,
             )
 
-        await context.run_owned_transaction(operation)
+        await context.run_owned_transaction(operation, check_cancelled=True)
 
     async def _persist_completed_items(self, context: BackgroundJobContext, run_id: str, completed_items: int) -> None:
         """在 lease 保护事务内更新已完成题数。"""
@@ -786,7 +855,7 @@ class EvaluationService:
             if record is None:
                 raise ValueError("EvaluationRun not found")
 
-        await context.run_owned_transaction(operation)
+        await context.run_owned_transaction(operation, check_cancelled=True)
 
     # ---------- 内部辅助：字段投影与默认命名 ----------
 

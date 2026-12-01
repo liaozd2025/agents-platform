@@ -265,8 +265,13 @@ async def check_first_run():
 @auth.post("/initialize", response_model=Token)
 async def initialize_admin(admin_data: InitializeAdmin, db: AsyncSession = Depends(get_db)):
     """初始化系统管理员并直接返回登录令牌。"""
-    if not re.match("^[a-zA-Z0-9_]+$", admin_data.uid):
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="用户ID只能包含字母、数字和下划线")
+    # 验证用户ID格式（只支持字母数字和下划线）
+    if not re.fullmatch(r"[a-zA-Z0-9_]+", admin_data.uid):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="用户ID只能包含字母、数字和下划线",
+        )
+
     if len(admin_data.uid) < 3 or len(admin_data.uid) > 20:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="用户ID长度必须在3-20个字符之间")
     if admin_data.phone_number and (not is_valid_phone_number(admin_data.phone_number)):
@@ -281,6 +286,9 @@ async def initialize_admin(admin_data: InitializeAdmin, db: AsyncSession = Depen
     token_data = {"sub": str(new_admin.id)}
     access_token = AuthUtils.create_access_token(token_data)
     return login_result(new_admin, access_token, created.department.name)
+
+
+# --- 用户信息 ---
 
 
 def parse_csv_ints(raw: str | None) -> list[int] | None:
@@ -516,8 +524,11 @@ async def read_users(
 async def read_user_access_options(
     response: Response,
     skip: int = Query(0, ge=0),
-    limit: int = Query(100, ge=1, le=100),
+    limit: int = Query(100, ge=0, le=100),
     keyword: str | None = Query(None, max_length=100),
+    search: str | None = Query(None, max_length=100),
+    roles: str | None = Query(None, max_length=1000),
+    include_uids: str | None = Query(None, max_length=12899),
     department_id: int | None = Query(None, ge=1),
     direct: bool = False,
     authorization: AuthorizationContext = Depends(require_permission("user:read")),
@@ -528,8 +539,19 @@ async def read_user_access_options(
     授权范围过滤与关键字筛选均在仓储层以 SQL 完成，避免把全量用户
     载入内存后逐个判定；响应头回传 X-Total-Count 供调用方判断是否还有更多。
     """
+    selected_uids = list(dict.fromkeys(uid.strip() for uid in (include_uids or "").split(",") if uid.strip()))
+    if len(selected_uids) > 200:
+        raise HTTPException(status_code=422, detail="include_uids 最多支持 200 个不同用户")
     rows, total = await enterprise_management.read_user_access_options(
-        skip=skip, limit=limit, keyword=keyword, department_id=department_id, direct=direct, authorization=authorization, db=db
+        skip=skip,
+        limit=limit,
+        keyword=keyword or search,
+        roles=parse_csv_roles(roles),
+        include_uids=selected_uids,
+        department_id=department_id,
+        direct=direct,
+        authorization=authorization,
+        db=db,
     )
     response.headers["X-Total-Count"] = str(total)
     return rows

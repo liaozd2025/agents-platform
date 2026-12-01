@@ -1,19 +1,16 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { releaseFilePreviewCacheEntry, reloadPreviewAfterOrderedCacheEntryInvalidation, replacePreviewCacheEntryIfCurrent, settlePreviewCacheLoad } from '../../src/modules/workspace/model/filePreviewCache.js'
 
 import {
   createFilesystemRefreshGate,
   expandedKeysAfterFilesystemRefresh,
-  invalidatePreviewCacheEntryBeforeReload,
-  reloadPreviewAfterOrderedCacheEntryInvalidation,
-  replacePreviewCacheEntryIfCurrent,
   refreshExpandedTree,
-  settlePreviewCacheLoad,
   shouldRefreshActivePreview,
   startAgentPanelFilesystemPolling
 } from '../../src/modules/session/model/agentPanelFilesystemPolling.js'
 
-test('agent panel polls live files every second and stops on cleanup', async () => {
+test('agent panel polls live files every 5 seconds and stops on cleanup', async () => {
   let callback
   let interval
   let cleared
@@ -33,7 +30,7 @@ test('agent panel polls live files every second and stops on cleanup', async () 
     }
   })
 
-  assert.equal(interval, 1000)
+  assert.equal(interval, 5000)
   callback()
   await Promise.resolve()
   assert.equal(refreshes, 1)
@@ -183,7 +180,7 @@ test('invalidated in-flight preview cannot delete or overwrite its replacement e
   const replacementEntry = { status: 'loading', promise: Promise.resolve() }
   const previewCache = new Map([[cacheKey, oldLoadingEntry]])
 
-  invalidatePreviewCacheEntryBeforeReload(previewCache, cacheKey, () => {})
+  releaseFilePreviewCacheEntry(previewCache, cacheKey, () => {})
   previewCache.set(cacheKey, replacementEntry)
 
   assert.equal(

@@ -1,7 +1,7 @@
 <script setup>
 import { computed, onMounted, ref, watch } from 'vue'
 import { message, Modal } from 'ant-design-vue'
-import { Pause, Play, Plus, RefreshCw, Trash2, X, Zap } from '@lucide/vue'
+import { CalendarClock, Clock3, Pause, Play, Trash2, X, Zap } from '@lucide/vue'
 import { onBeforeRouteLeave, useRouter } from 'vue-router'
 
 import { scheduledAgentApi } from '@/apis/scheduled_agent_api.js'
@@ -11,9 +11,13 @@ import {
   createRetriableRequestIds,
   createScheduledAgentAutosave
 } from '@/modules/agents/ui/scheduledAgentAutosave'
-import PageShoulder from '@/shared/ui/PageShoulder.vue'
+import AgentManageFilters from '@/modules/agents/ui/AgentManageFilters.vue'
+import AgentManageHeader from '@/modules/agents/ui/AgentManageHeader.vue'
+import AgentManageSplit from '@/modules/agents/ui/AgentManageSplit.vue'
+import InfoCard from '@/shared/ui/InfoCard.vue'
+import ExtensionCardGrid from '@/modules/extensions/ui/ExtensionCardGrid.vue'
 import { useAgentStore } from '@/modules/agents/model/agent'
-import { describeSchedule, parseCronExpression } from '@/modules/agents/model/scheduleFrequency'
+import { compareScheduledJobs, describeScheduledJob, scheduleStatus } from '@/modules/agents/model/scheduleFrequency'
 
 const router = useRouter()
 const agentStore = useAgentStore()
@@ -30,6 +34,7 @@ const activeActionId = ref('')
 const searchQuery = ref('')
 const statusFilter = ref('all')
 const runNowRequests = createRetriableRequestIds()
+const statusLabels = { active: '已开启', paused: '已暂停', ended: '已结束' }
 const ACCEPTED_RUN_NOW_STATUSES = new Set([
   'dispatching',
   'submitted',
@@ -42,27 +47,28 @@ const ACCEPTED_RUN_NOW_STATUSES = new Set([
 const availableAgents = computed(() => (agentStore.agents || []).filter((agent) => agent.can_run))
 const selectedJob = computed(() => jobs.value.find((job) => job.id === selectedJobId.value) || null)
 const detailOpen = computed(() => creatingDraft.value || Boolean(selectedJob.value))
-const detailStatusLabel = computed(() => {
-  if (creatingDraft.value) return '新任务'
-  return selectedJob.value?.enabled ? '已开启' : '已暂停'
-})
+const selectedStatus = computed(() =>
+  selectedJob.value ? scheduleStatus(selectedJob.value) : null
+)
 
 const filteredJobs = computed(() => {
   const query = searchQuery.value.trim().toLocaleLowerCase()
   return jobs.value.filter((job) => {
-    if (statusFilter.value === 'enabled' && !job.enabled) return false
-    if (statusFilter.value === 'paused' && job.enabled) return false
+    if (statusFilter.value !== 'all' && statusFilter.value !== scheduleStatus(job)) return false
     if (!query) return true
-    return [job.name, job.prompt, agentLabel(job), scheduleLabel(job)]
+    return [job.name, job.prompt, agentLabel(job), describeScheduledJob(job)]
       .filter(Boolean)
       .some((value) => String(value).toLocaleLowerCase().includes(query))
-  })
+  }).sort(compareScheduledJobs)
 })
 
 const filterOptions = computed(() => [
   { value: 'all', label: '全部', count: jobs.value.length },
-  { value: 'enabled', label: '已开启', count: jobs.value.filter((job) => job.enabled).length },
-  { value: 'paused', label: '已暂停', count: jobs.value.filter((job) => !job.enabled).length }
+  ...Object.entries(statusLabels).map(([value, label]) => ({
+    value,
+    label,
+    count: jobs.value.filter((job) => scheduleStatus(job) === value).length
+  }))
 ])
 
 async function load({ silent = false } = {}) {
@@ -81,10 +87,6 @@ async function load({ silent = false } = {}) {
   }
 }
 
-function scheduleLabel(job) {
-  return describeSchedule(parseCronExpression(job.cron_expression))
-}
-
 function agentLabel(job) {
   return (
     availableAgents.value.find((agent) => agent.agent_id === job.agent_slug)?.name || job.agent_slug
@@ -97,11 +99,9 @@ const autosave = createScheduledAgentAutosave({
       ? scheduledAgentApi.update(jobId, payload)
       : scheduledAgentApi.create({ ...payload, request_id: requestId }),
   onPersisted(savedJob, { created, finalizeDraft }) {
-    if (created) jobs.value = [{ ...savedJob, runs: [] }, ...jobs.value]
+    if (created) jobs.value = [savedJob, ...jobs.value]
     else {
-      jobs.value = jobs.value.map((job) =>
-        job.id === savedJob.id ? { ...job, ...savedJob, runs: job.runs || [] } : job
-      )
+      jobs.value = jobs.value.map((job) => (job.id === savedJob.id ? savedJob : job))
     }
     if (finalizeDraft) {
       creatingDraft.value = false
@@ -124,7 +124,7 @@ function queueAutoSave(change) {
 }
 
 async function selectJob(job) {
-  if (!(await flushAutoSave())) return
+  if (!(await flushAutoSave()) || job.id === selectedJobId.value) return
   creatingDraft.value = false
   selectedJobId.value = job.id
   autosave.leaveEditor()
@@ -178,6 +178,12 @@ async function runNow(job) {
     await load({ silent: true })
     if (ACCEPTED_RUN_NOW_STATUSES.has(run.status)) {
       message.success('已创建一次立即运行')
+    } else if (run.status === 'completed') {
+      message.success('本次运行已完成')
+    } else if (run.status === 'cancelled' || run.status === 'cancelling') {
+      message.info(run.status === 'cancelled' ? '本次运行已取消' : '本次运行正在取消')
+    } else if (run.status === 'waiting') {
+      message.info('本次运行正在等待处理')
     } else if (run.status === 'skipped') {
       message.warning(run.error_message || '本次运行已跳过')
     } else {
@@ -226,149 +232,170 @@ onMounted(async () => {
 
 onBeforeRouteLeave(() => flushAutoSave())
 
-defineExpose({ beforeLeave: flushAutoSave, loading, saving })
+defineExpose({ beforeLeave: flushAutoSave })
 </script>
 
 <template>
   <div class="scheduled-view">
-    <section class="scheduled-shell" :class="{ open: detailOpen }">
-      <aside class="list-pane" aria-label="定时任务列表">
-        <PageShoulder
-          v-model:search="searchQuery"
-          class="schedule-shoulder"
-          search-placeholder="搜索已安排任务"
-        >
-          <template #actions>
-            <a-button
-              class="yuxi-refresh-button lucide-icon-btn"
-              :disabled="loading"
-              aria-label="刷新定时任务"
-              @click="load()"
-            >
-              <RefreshCw
-                :size="14"
-                class="page-shoulder-refresh-icon"
-                :class="{ 'is-spinning': loading }"
-              />
-            </a-button>
-            <a-button type="primary" class="lucide-icon-btn" @click="openCreate">
-              <Plus :size="14" />
-              新建任务
-            </a-button>
-          </template>
-        </PageShoulder>
+    <AgentManageHeader
+      v-model:search="searchQuery"
+      title="定时任务"
+      search-label="搜索已安排任务"
+      refresh-label="刷新定时任务"
+      create-label="新建任务"
+      :loading="loading"
+      :saving="saving"
+      @refresh="load()"
+      @create="openCreate"
+    />
 
-        <a-alert v-if="listError" class="list-alert" type="error" show-icon :message="listError">
-          <template #action><a-button size="small" @click="load()">重新加载</a-button></template>
-        </a-alert>
+    <AgentManageSplit
+      list-label="定时任务列表"
+      :expanded="Boolean(selectedJob)"
+      :hide-list="creatingDraft"
+    >
+      <a-alert v-if="listError" class="list-alert" type="error" show-icon :message="listError">
+        <template #action><a-button size="small" @click="load()">重新加载</a-button></template>
+      </a-alert>
 
-        <template v-else>
-          <div class="filter-row" aria-label="任务状态筛选">
-            <button
-              v-for="option in filterOptions"
-              :key="option.value"
-              type="button"
-              :class="{ active: statusFilter === option.value }"
-              :aria-pressed="statusFilter === option.value"
-              @click="statusFilter = option.value"
-            >
-              {{ option.label }} <span>{{ option.count }}</span>
-            </button>
+      <template v-else>
+        <AgentManageFilters
+          v-model="statusFilter"
+          :options="filterOptions"
+          class="schedule-filters"
+          aria-label="任务状态筛选"
+        />
+
+        <div v-if="loading" role="status" aria-label="正在加载定时任务">
+          <div v-if="selectedJob" class="task-list">
+            <span v-for="index in 3" :key="index" class="task-skeleton-row"></span>
           </div>
+          <ExtensionCardGrid v-else :min-width="320">
+            <span v-for="index in 3" :key="index" class="task-skeleton-card"></span>
+          </ExtensionCardGrid>
+        </div>
 
-          <div v-if="loading" class="task-skeleton" aria-label="正在加载定时任务">
-            <span v-for="index in 3" :key="index"></span>
-          </div>
-
-          <div v-else-if="filteredJobs.length" class="task-list">
-            <button
-              v-for="job in filteredJobs"
-              :key="job.id"
-              type="button"
-              class="task-row"
-              :class="{ selected: selectedJobId === job.id }"
-              :aria-current="selectedJobId === job.id ? 'true' : undefined"
-              @click="selectJob(job)"
-            >
-              <span class="task-copy">
-                <strong>{{ job.name }}</strong>
-                <small>{{ scheduleLabel(job) }}</small>
+        <ExtensionCardGrid v-else-if="!selectedJob && filteredJobs.length" :min-width="320">
+          <InfoCard
+            v-for="job in filteredJobs"
+            :key="job.id"
+            :title="job.name"
+            :description="job.prompt"
+            :default-icon="CalendarClock"
+            :status="{
+              label: statusLabels[scheduleStatus(job)],
+              level: scheduleStatus(job) === 'active' ? 'success' : 'info',
+              showDot: false
+            }"
+            class="task-card"
+            @click="selectJob(job)"
+          >
+            <template #tags>
+              <span class="task-card-schedule">
+                <Clock3 :size="14" aria-hidden="true" />
+                <span :title="describeScheduledJob(job)">{{ describeScheduledJob(job) }}</span>
               </span>
-              <span class="task-state">{{ job.enabled ? '开启' : '暂停' }}</span>
-            </button>
-          </div>
-
-          <div v-else class="list-empty">
-            <strong>{{ jobs.length ? '没有匹配的任务' : '还没有定时任务' }}</strong>
-            <span>{{ jobs.length ? '调整搜索或筛选条件。' : '使用右上角的新建任务开始。' }}</span>
-          </div>
-        </template>
-      </aside>
-
-      <Transition name="detail-slide">
-        <main v-if="detailOpen" class="detail-pane">
-          <header class="detail-toolbar">
-            <span class="task-status" :class="{ paused: selectedJob && !selectedJob.enabled }">
-              {{ detailStatusLabel }}
-            </span>
-            <div class="detail-actions">
-              <template v-if="selectedJob">
-                <button
-                  type="button"
-                  :disabled="Boolean(activeActionId)"
-                  @click="runNow(selectedJob)"
-                >
-                  <Zap :size="15" aria-hidden="true" />
-                  立即运行
-                </button>
-                <button
-                  type="button"
-                  :disabled="Boolean(activeActionId)"
-                  @click="toggle(selectedJob)"
-                >
-                  <Pause v-if="selectedJob.enabled" :size="15" aria-hidden="true" />
-                  <Play v-else :size="15" aria-hidden="true" />
-                  {{ selectedJob.enabled ? '暂停' : '恢复' }}
-                </button>
-                <button
-                  type="button"
-                  class="icon-button danger"
-                  aria-label="删除任务"
-                  :disabled="Boolean(activeActionId)"
-                  @click="remove(selectedJob)"
-                >
-                  <Trash2 :size="15" aria-hidden="true" />
-                </button>
-              </template>
-              <button
-                type="button"
-                class="icon-button"
-                aria-label="关闭任务详情"
-                @click="closeDetail"
+              <time
+                v-if="scheduleStatus(job) === 'active' && job.next_run_at"
+                class="task-card-next-run"
+                :datetime="job.next_run_at_local || job.next_run_at"
+                :title="job.next_run_at_local ? job.timezone : 'UTC'"
               >
-                <X :size="17" aria-hidden="true" />
-              </button>
-            </div>
-          </header>
+                下次执行 {{ (job.next_run_at_local || job.next_run_at).slice(0, 16).replace('T', ' ') }}{{ job.next_run_at_local ? '' : ' UTC' }}
+              </time>
+            </template>
+          </InfoCard>
+        </ExtensionCardGrid>
 
-          <ScheduledAgentEditor
-            :job="selectedJob"
-            :agents="availableAgents"
-            :saving="saving"
-            :save-state="saveState"
-            :error="editorError"
-            @change="queueAutoSave"
-          />
+        <div v-else-if="filteredJobs.length" class="task-list">
+          <button
+            v-for="job in filteredJobs"
+            :key="job.id"
+            type="button"
+            class="task-row manage-split-row"
+            :aria-current="selectedJobId === job.id ? 'true' : undefined"
+            @click="selectJob(job)"
+          >
+            <span class="task-copy">
+              <strong>{{ job.name }}</strong>
+              <small>{{ describeScheduledJob(job) }}</small>
+            </span>
+            <span class="task-state">{{ statusLabels[scheduleStatus(job)] }}</span>
+          </button>
+        </div>
 
-          <ScheduledAgentHistory
-            v-if="selectedJob"
-            :job-id="selectedJob.id"
-            :revision="historyRevision"
-            @open-session="openSession"
-          />
-        </main>
-      </Transition>
-    </section>
+        <div v-else class="list-empty">
+          <strong>{{ jobs.length ? '没有匹配的任务' : '还没有定时任务' }}</strong>
+          <span>{{ jobs.length ? '调整搜索或筛选条件。' : '使用右上角的新建任务开始。' }}</span>
+        </div>
+      </template>
+      <template #detail>
+        <Transition name="detail-slide">
+          <section v-if="detailOpen" class="detail-pane manage-split-detail" :class="{ 'draft-pane': creatingDraft }" aria-label="定时任务详情">
+            <header class="detail-toolbar">
+              <span class="task-status" :class="{ inactive: selectedStatus !== 'active' }">
+                {{ selectedJob ? statusLabels[selectedStatus] : '新任务' }}
+              </span>
+              <div class="detail-actions">
+                <template v-if="selectedJob">
+                  <button
+                    type="button"
+                    :disabled="Boolean(activeActionId)"
+                    @click="runNow(selectedJob)"
+                  >
+                    <Zap :size="15" aria-hidden="true" />
+                    立即运行
+                  </button>
+                  <button
+                    v-if="selectedStatus !== 'ended'"
+                    type="button"
+                    :disabled="Boolean(activeActionId)"
+                    @click="toggle(selectedJob)"
+                  >
+                    <Pause v-if="selectedStatus === 'active'" :size="15" aria-hidden="true" />
+                    <Play v-else :size="15" aria-hidden="true" />
+                    {{ selectedStatus === 'active' ? '暂停' : '恢复' }}
+                  </button>
+                  <button
+                    type="button"
+                    class="icon-button danger"
+                    aria-label="删除任务"
+                    :disabled="Boolean(activeActionId)"
+                    @click="remove(selectedJob)"
+                  >
+                    <Trash2 :size="15" aria-hidden="true" />
+                  </button>
+                </template>
+                <button
+                  type="button"
+                  class="icon-button"
+                  aria-label="关闭任务详情"
+                  @click="closeDetail"
+                >
+                  <X :size="17" aria-hidden="true" />
+                </button>
+              </div>
+            </header>
+
+            <ScheduledAgentEditor
+              :job="selectedJob"
+              :agents="availableAgents"
+              :saving="saving"
+              :save-state="saveState"
+              :error="editorError"
+              @change="queueAutoSave"
+            />
+
+            <ScheduledAgentHistory
+              v-if="selectedJob"
+              :job-id="selectedJob.id"
+              :revision="historyRevision"
+              @open-session="openSession"
+            />
+          </section>
+        </Transition>
+      </template>
+    </AgentManageSplit>
   </div>
 </template>
 
@@ -376,34 +403,10 @@ defineExpose({ beforeLeave: flushAutoSave, loading, saving })
 .scheduled-view {
   display: flex;
   width: 100%;
-  height: 100%;
-  min-height: 0;
-  flex-direction: column;
-}
-
-.schedule-shoulder {
-  width: 100%;
-  max-width: 820px;
-  margin: 0 auto;
-  flex: none;
-
-  :deep(.page-shoulder-left) {
-    min-width: 0;
-    flex: 1;
-  }
-
-  :deep(.search-input) {
-    width: min(280px, 100%);
-  }
-}
-
-.scheduled-shell {
-  display: flex;
   flex: 1;
-  width: 100%;
   min-height: 0;
   overflow: hidden;
-  color: var(--gray-1000);
+  flex-direction: column;
 }
 
 .list-alert {
@@ -411,68 +414,29 @@ defineExpose({ beforeLeave: flushAutoSave, loading, saving })
   margin: 20px;
 }
 
-.list-pane {
-  display: flex;
-  flex-direction: column;
-  flex: 1 1 100%;
-  min-width: 0;
-  height: 100%;
-  overflow-y: auto;
-  border-right: 1px solid transparent;
-  transition:
-    flex-basis 160ms cubic-bezier(0.16, 1, 0.3, 1),
-    max-width 160ms cubic-bezier(0.16, 1, 0.3, 1),
-    border-color 160ms ease,
-    background-color 160ms ease;
-}
-
-.scheduled-shell:not(.open) .list-pane {
-  max-width: 820px;
-  margin: 0 auto;
-  margin-top: 20px;
-  padding-bottom: 24px;
-}
-
-.scheduled-shell.open .list-pane {
-  flex: 0 0 40%;
-  max-width: 40%;
-  border-right-color: var(--gray-150);
-}
-
-.filter-row {
+.schedule-filters {
   position: sticky;
   z-index: 1;
   top: 0;
-  padding: 10px 14px 12px;
-  background: inherit;
+}
+
+.task-card-schedule,
+.task-card-next-run {
+  color: var(--gray-600);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.task-card-schedule {
   display: flex;
   align-items: center;
-  gap: 4px;
+  min-width: 0;
+  gap: 6px;
 
-  button {
-    display: inline-flex;
-    min-height: 28px;
-    padding: 0 8px;
-    border: 0;
-    border-radius: 5px;
-    background: transparent;
-    color: var(--gray-500);
-    font: inherit;
-    font-size: 12px;
-    cursor: pointer;
-    align-items: center;
-    gap: 5px;
-
-    &:hover,
-    &.active {
-      background: var(--gray-50);
-      color: var(--gray-900);
-    }
-
-    span {
-      color: var(--gray-400);
-      font-variant-numeric: tabular-nums;
-    }
+  span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 }
 
@@ -480,37 +444,6 @@ defineExpose({ beforeLeave: flushAutoSave, loading, saving })
   display: grid;
   padding: 8px 12px;
   gap: 4px;
-}
-
-.task-row {
-  display: grid;
-  width: 100%;
-  min-height: 60px;
-  padding: 10px 12px;
-  border: 1px solid transparent;
-  border-radius: 9px;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  column-gap: 10px;
-  transition:
-    background-color 120ms ease,
-    border-color 120ms ease;
-
-  &:hover,
-  &.selected {
-    border-color: var(--gray-150);
-    background: var(--gray-0);
-  }
-
-  &:focus-visible {
-    outline: 2px solid var(--main-color);
-    outline-offset: -2px;
-  }
 }
 
 .task-copy {
@@ -543,16 +476,18 @@ defineExpose({ beforeLeave: flushAutoSave, loading, saving })
   font-size: 11px;
 }
 
-.task-skeleton {
-  display: grid;
-  padding: 8px 12px;
-  gap: 4px;
+.task-skeleton-row,
+.task-skeleton-card {
+  border-radius: 8px;
+  background: var(--gray-25);
+}
 
-  span {
-    height: 62px;
-    border-radius: 9px;
-    background: var(--gray-25);
-  }
+.task-skeleton-row {
+  height: 62px;
+}
+
+.task-skeleton-card {
+  height: 148px;
 }
 
 .list-empty {
@@ -574,12 +509,16 @@ defineExpose({ beforeLeave: flushAutoSave, loading, saving })
 }
 
 .detail-pane {
-  flex: 0 0 60%;
-  width: 60%;
+  flex: 1;
   min-width: 0;
   min-height: 0;
   overflow-y: auto;
   background: var(--gray-0);
+}
+
+.draft-pane {
+  max-width: 920px;
+  margin-inline: auto;
 }
 
 .detail-toolbar {
@@ -595,7 +534,7 @@ defineExpose({ beforeLeave: flushAutoSave, loading, saving })
   color: var(--color-success-700);
   font-size: 12px;
 
-  &.paused {
+  &.inactive {
     color: var(--gray-500);
   }
 }
@@ -680,37 +619,7 @@ defineExpose({ beforeLeave: flushAutoSave, loading, saving })
   transform: translateX(14px);
 }
 
-@media (max-width: 1100px) {
-  .scheduled-shell.open {
-    display: block;
-  }
-
-  .open .list-pane {
-    display: none;
-  }
-
-  .scheduled-shell.open .detail-pane {
-    width: 100%;
-    height: 100%;
-    flex: 1 1 100%;
-  }
-}
-
 @media (max-width: 640px) {
-  .schedule-shoulder {
-    gap: 8px;
-    padding-inline: 12px;
-    flex-wrap: wrap;
-
-    :deep(.page-shoulder-left) {
-      flex-basis: 100%;
-    }
-  }
-
-  .scheduled-shell:not(.open) .list-pane {
-    padding-inline: 12px;
-  }
-
   .detail-toolbar {
     padding-inline: 12px;
   }
@@ -724,11 +633,6 @@ defineExpose({ beforeLeave: flushAutoSave, loading, saving })
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .scheduled-shell,
-  .list-pane {
-    transition: none;
-  }
-
   .detail-slide-enter-active,
   .detail-slide-leave-active {
     transition: none;

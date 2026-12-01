@@ -13,8 +13,8 @@ from yuxi.shared.errors import PermissionDeniedError
     "scope",
     [
         ActorScope(uid="user", app_id=None),
-        ActorScope(uid="admin", app_id=None, is_superadmin=True, api_key_id=1),
-        ActorScope(uid="admin", app_id="app", is_superadmin=True),
+        ActorScope(uid="admin", app_id=None, is_superadmin=True, can_view_platform_feedback=True, api_key_id=1),
+        ActorScope(uid="admin", app_id="app", is_superadmin=True, can_view_platform_feedback=True),
     ],
 )
 async def test_alternative_trace_read_paths_reject_nonplatform_identity(scope):

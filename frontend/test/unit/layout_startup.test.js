@@ -3,9 +3,12 @@ import test from 'node:test'
 import { createPinia, disposePinia, setActivePinia } from 'pinia'
 import { createRenderer, h, ssrContextKey } from 'vue'
 import { createRouter, createMemoryHistory } from 'vue-router'
+import { setImmediate } from 'node:timers/promises'
 import { createTestServer } from '../helpers/createTestServer.js'
 
-test('布局导航不等待品牌或知识库，卸载后清理状态同步计时器', async (t) => {
+/** 在公开请求边界控制能力发现，导航与知识库仍由真实布局装配。 */
+async function mountLayout(t, discovery = async () => ({ capabilities: { features: { knowledge: true } } }),
+  permissions = ['agent:use', 'knowledge_base:read', 'system_config:manage']) {
   globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} }
   globalThis.window = { location: { pathname: '/' }, addEventListener() {}, removeEventListener() {} }
   const server = await createTestServer({
@@ -15,80 +18,124 @@ test('布局导航不等待品牌或知识库，卸载后清理状态同步计�
   const pinia = createPinia()
   setActivePinia(pinia)
   let app
-  try {
-    const calls = []
-    for (const [module, storeName, method, pending] of [
-      ['settings/model/info', 'useInfoStore', 'loadInfoConfig', true],
-      ['settings/model/config', 'useConfigStore', 'refreshConfig', false],
-      ['session/model/chatThreads', 'useChatThreadsStore', 'loadThreads', false],
-      ['projects/model/projects', 'useProjectsStore', 'loadProjects', false]
-    ]) {
-      const exports = await server.ssrLoadModule(`/src/modules/${module}.js`)
-      const store = exports[storeName]()
-      t.mock.method(store, method, () => {
-        calls.push(method)
-        return pending ? new Promise(() => {}) : Promise.resolve()
-      })
-    }
-    const { useUserStore } = await server.ssrLoadModule('/src/modules/identity/model/user.js')
-    useUserStore().effectivePermissions = ['agent:use', 'knowledge_base:read', 'system_config:manage', 'system_task:manage']
-    const { backgroundJobsApi } = await server.ssrLoadModule('/src/apis/background_jobs.js')
-    let statusCounts = {}
-    t.mock.method(backgroundJobsApi, 'fetchJobs', async () => ({
-      jobs: [], summary: { total: 13, status_counts: statusCounts }
-    }))
-    const { useBackgroundJobsStore } = await server.ssrLoadModule('/src/modules/background-jobs/model/jobs.js')
-    const jobsStore = useBackgroundJobsStore()
-    const { useAgentStore } = await server.ssrLoadModule('/src/modules/agents/model/agent.js')
-    useAgentStore().isInitialized = true
-    const { default: Layout } = await server.ssrLoadModule('/src/app/layouts/AppLayout.vue')
-    const renderer = createRenderer({
-      createElement: () => ({}),
-      createText: () => ({}),
-      createComment: () => ({}),
-      insert() {},
-      remove() {},
-      setText() {},
-      setElementText() {},
-      patchProp() {},
-      parentNode: () => null,
-      nextSibling: () => null
-    })
-    app = renderer.createApp({ ...Layout, render: () => h('div') })
-    app.provide(ssrContextKey, { modules: new Set() })
-    app.use(pinia)
-    app.use(createRouter({ history: createMemoryHistory(), routes: [] }))
-    const { useKnowledgeBaseStore } = await server.ssrLoadModule('/src/modules/knowledge/model/knowledgeBase.js')
-    const knowledgeBase = app.runWithContext(() => useKnowledgeBaseStore())
-    t.mock.method(knowledgeBase, 'loadKnowledgeBases', () => {
-      calls.push('loadKnowledgeBases')
-      return new Promise(() => {})
-    })
-    const interval = t.mock.method(globalThis, 'setInterval', () => 123)
-    const clear = t.mock.method(globalThis, 'clearInterval', () => {})
-    const layout = app.mount({})
-    assert.equal(layout.$.setupState.activeTaskCount, 0)
-    await new Promise((resolve) => setTimeout(resolve, 0))
-    assert.ok(calls.includes('loadInfoConfig'))
-    assert.ok(calls.includes('loadKnowledgeBases'))
-    assert.ok(calls.includes('loadThreads'))
-    assert.ok(calls.includes('loadProjects'))
-    assert.ok(calls.includes('refreshConfig'))
-    assert.equal(interval.mock.callCount(), 1)
-    // 直接求值真实布局computed，不能用仅渲染空div掩盖Store契约缺失。
-    statusCounts = { pending: 2, running: 3, failed: 8 }
-    await jobsStore.loadJobs()
-    assert.equal(layout.$.setupState.activeTaskCount, 5)
-    statusCounts = { success: 13 }
-    await jobsStore.loadJobs()
-    assert.equal(layout.$.setupState.activeTaskCount, 0)
-    app.unmount()
-    app = null
-    assert.equal(clear.mock.calls[0].arguments[0], 123)
-  } finally {
+  t.after(async () => {
     app?.unmount()
     disposePinia(pinia)
     await server.close()
     delete globalThis.window
+    delete globalThis.localStorage
+  })
+  const calls = [], requests = []
+  t.mock.method(globalThis, 'fetch', async url => {
+    requests.push(url)
+    assert.equal(url, '/api/system/discovery')
+    return Response.json(await discovery())
+  })
+  for (const [module, storeName, method, pending] of [
+    ['settings/model/info', 'useInfoStore', 'loadInfoConfig', true],
+    ['settings/model/config', 'useConfigStore', 'refreshConfig', false],
+    ['session/model/chatThreads', 'useChatThreadsStore', 'loadThreads', false],
+    ['projects/model/projects', 'useProjectsStore', 'loadProjects', false]
+  ]) {
+    const exports = await server.ssrLoadModule(`/src/modules/${module}.js`)
+    const store = exports[storeName]()
+    t.mock.method(store, method, () => {
+      calls.push(method)
+      return pending ? new Promise(() => {}) : Promise.resolve()
+    })
   }
+  const { useUserStore } = await server.ssrLoadModule('/src/modules/identity/model/user.js')
+  const user = useUserStore()
+  user.token = 'fixture'
+  user.effectivePermissions = permissions
+  const { useAgentStore } = await server.ssrLoadModule('/src/modules/agents/model/agent.js')
+  useAgentStore().isInitialized = true
+  const { default: Layout } = await server.ssrLoadModule('/src/app/layouts/AppLayout.vue')
+  const renderer = createRenderer({
+    createElement: () => ({}),
+    createText: () => ({}),
+    createComment: () => ({}),
+    insert() {},
+    remove() {},
+    setText() {},
+    setElementText() {},
+    patchProp() {},
+    parentNode: () => null,
+    nextSibling: () => null
+  })
+  app = renderer.createApp({ ...Layout, render: () => h('div') })
+  app.provide(ssrContextKey, { modules: new Set() })
+  app.use(pinia)
+  app.use(createRouter({ history: createMemoryHistory(), routes: [] }))
+  const { useKnowledgeBaseStore } = await server.ssrLoadModule('/src/modules/knowledge/model/knowledgeBase.js')
+  const knowledgeBase = app.runWithContext(() => useKnowledgeBaseStore())
+  t.mock.method(knowledgeBase, 'loadKnowledgeBases', () => {
+    calls.push('loadKnowledgeBases')
+    return new Promise(() => {})
+  })
+  const interval = t.mock.method(globalThis, 'setInterval', () => 123)
+  const clear = t.mock.method(globalThis, 'clearInterval', () => {})
+  app.mount({})
+  await Promise.resolve()
+  await setImmediate()
+  return { user, navigation: () => app._instance.setupState.mainList, calls, requests, interval, clear, unmount() { app.unmount(); app = null } }
+}
+
+test('布局导航不等待品牌或知识库，卸载后清理状态同步计时器', async (t) => {
+  const h = await mountLayout(t)
+  for (const method of ['loadInfoConfig', 'loadKnowledgeBases', 'loadThreads', 'loadProjects', 'refreshConfig']) {
+    assert.ok(h.calls.includes(method), method)
+  }
+  assert.equal(h.calls.filter(method => method === 'loadKnowledgeBases').length, 1, '能力开启时读取一次布局管理列表')
+  assert.deepEqual(h.requests, ['/api/system/discovery'])
+  assert.equal(h.interval.mock.callCount(), 1)
+  h.unmount()
+  assert.equal(h.clear.mock.calls[0].arguments[0], 123)
+})
+
+test('知识库关闭或能力未明确开启时跳过布局管理列表，普通导航继续加载', async (t) => {
+  for (const features of [{ knowledge: false }, {}]) {
+    await t.test(JSON.stringify(features), async t => {
+      const h = await mountLayout(t, async () => ({ capabilities: { features } }))
+      assert.equal(h.calls.includes('loadKnowledgeBases'), false)
+      assert.ok(h.calls.includes('loadThreads'))
+      assert.ok(h.calls.includes('loadProjects'))
+    })
+  }
+})
+
+test('能力发现失败时跳过布局知识库管理列表，导航和配置仍完成加载', async (t) => {
+  const h = await mountLayout(t, async () => { throw new Error('discovery unavailable') })
+  assert.equal(h.calls.includes('loadKnowledgeBases'), false)
+  assert.ok(h.calls.includes('loadThreads'))
+  assert.ok(h.calls.includes('loadProjects'))
+  assert.ok(h.calls.includes('refreshConfig'))
+})
+
+test('能力发现仍在等待时，导航不被阻塞且尚不读取布局管理列表', async (t) => {
+  const h = await mountLayout(t, () => new Promise(() => {}))
+  assert.equal(h.calls.includes('loadKnowledgeBases'), false)
+  assert.ok(h.calls.includes('loadThreads'))
+  assert.ok(h.calls.includes('loadProjects'))
+})
+
+
+test('自定义管理权限显示系统入口，仅知识库管理权限也预加载列表', async (t) => {
+  const h = await mountLayout(t, undefined, ['knowledge_base:manage'])
+  assert.ok(h.calls.includes('loadKnowledgeBases'))
+  const visible = () => h.navigation().some(item => item.path === '/system-manage')
+  assert.equal(visible(), false)
+  for (const permission of ['model_provider:manage', 'api_key:manage_all', 'user:read', 'department:read', 'dashboard:view']) {
+    h.user.effectivePermissions = [permission]
+    assert.equal(visible(), true, permission)
+  }
+  h.user.effectivePermissions = []
+  assert.equal(visible(), false)
+  assert.ok(h.navigation().some(item => item.path === '/extensions'))
+})
+
+test('缺少知识库读取和管理权限时不请求列表', async (t) => {
+  const h = await mountLayout(t, undefined, ['agent:use'])
+  assert.equal(h.calls.includes('loadKnowledgeBases'), false)
+  assert.deepEqual(h.requests, [])
 })

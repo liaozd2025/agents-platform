@@ -12,7 +12,7 @@ const IMAGE_EXTENSIONS = new Set([
 ])
 const PDF_EXTENSIONS = new Set(['.pdf'])
 const HTML_EXTENSIONS = new Set(['.html', '.htm'])
-const OFFICE_EXTENSIONS = new Set(['.doc', '.docx', '.ppt', '.pptx'])
+const OFFICE_EXTENSIONS = new Set(['.docx', '.pptx', '.xlsx', '.xls'])
 const TEXT_EXTENSIONS = new Set([
   '.txt',
   '.text',
@@ -135,7 +135,6 @@ export const getPreviewTypeByPath = (path) => {
   if (MARKDOWN_EXTENSIONS.has(extension)) return 'markdown'
   if (HTML_EXTENSIONS.has(extension)) return 'html'
   if (OFFICE_EXTENSIONS.has(extension)) return 'office'
-  if (extension === '.xls' || extension === '.xlsx') return 'spreadsheet'
   if (TEXT_EXTENSIONS.has(extension)) return 'text'
   return 'unsupported'
 }
@@ -145,10 +144,21 @@ export const getCodeLanguageByPath = (path) =>
 
 export const isHtmlPreview = (path) => HTML_EXTENSIONS.has(getPreviewFileExtension(path))
 
+/** 还原预览响应里百分号编码的文件名，保留真实扩展名。 */
+const decodePreviewFilename = (value) => {
+  try {
+    return decodeURIComponent(value)
+  } catch {
+    return value
+  }
+}
+
 export const getPreviewTypeByContentType = (contentType) => {
   const normalized = String(contentType || '').toLowerCase()
   if (normalized.includes('application/pdf')) return 'pdf'
   if (normalized.startsWith('image/')) return 'image'
+  if (normalized.startsWith('audio/')) return 'audio'
+  if (normalized.startsWith('video/')) return 'video'
   if (normalized.includes('text/markdown')) return 'markdown'
   if (normalized.includes('text/html')) return 'html'
   if (normalized.startsWith('text/')) return 'text'
@@ -199,9 +209,28 @@ export const normalizePreviewResponse = async (response, baseFile = {}) => {
     }
   }
 
-  const previewType =
-    response?.headers?.get?.('x-yuxi-preview-type') || getPreviewTypeByContentType(contentType)
+  const previewType = response.headers.get('x-yuxi-preview-type') || responsePreviewType
   const blob = await response.blob()
+
+  // Office 原文件只交给带扩展名的 File，不生成可脱离鉴权上下文的对象 URL。
+  if (previewType === 'office') {
+    const headerName = response.headers.get('x-yuxi-preview-filename')
+    const filename = headerName
+      ? decodePreviewFilename(headerName)
+      : (baseFile.filename || baseFile.name || baseFile.path || 'preview').split('/').pop()
+    return {
+      ...baseFile,
+      content: null,
+      loading: false,
+      status: 'ready',
+      previewType: 'office',
+      supported: true,
+      message: '',
+      previewUrl: '',
+      previewFile: new File([blob], filename, { type: blob.type }),
+      filename
+    }
+  }
 
   const previewUrl =
     typeof window !== 'undefined' && window.URL?.createObjectURL
@@ -217,5 +246,23 @@ export const normalizePreviewResponse = async (response, baseFile = {}) => {
     supported: previewType !== 'unsupported',
     message: previewType === 'unsupported' ? '当前文件暂不支持预览，请下载后查看' : '',
     previewUrl
+  }
+}
+
+/** 将本地相对图片解析为同源鉴权接口，外部地址不携带用户凭证。 */
+export const resolveMarkdownImageUrl = (src, resourceBaseUrl, origin) => {
+  if (!src) return null
+  const isRelative = !/^(?:[a-z][a-z0-9+.-]*:|\/)/i.test(src)
+  if (isRelative && !resourceBaseUrl) return null
+  try {
+    const base = new URL(resourceBaseUrl || origin, origin)
+    const url = new URL(src, base)
+    if (url.origin !== origin) return null
+    const allowed =
+      /^\/api\/knowledge\/knowledge-bases\/[^/]+\/images\//.test(url.pathname) ||
+      /^\/api\/v1\/agents\/sessions\/[^/]+\/artifacts\//.test(url.pathname)
+    return allowed ? url.pathname + url.search : null
+  } catch {
+    return null
   }
 }

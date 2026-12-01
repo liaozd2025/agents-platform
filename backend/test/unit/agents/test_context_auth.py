@@ -62,9 +62,11 @@ def test_tool_approval_is_hidden_in_form_but_preserved_in_context():
     for role in ("user", "admin", "superadmin", None):
         assert "tool_approval_mode" not in BaseContext.get_configurable_items(can_manage=role in {"admin", "superadmin"})
     saved = {"context": {"tool_approval_mode": "always_trust"}}
-    assert filter_agent_config_for_management(saved, True, BaseContext) == saved
+    assert filter_agent_config_for_management(saved, True, BaseContext) == {"context": {}}
     context = BaseContext()
     context.update_config(saved["context"])
+    assert context.tool_approval_mode == "default"
+    context.update(saved["context"])
     assert context.tool_approval_mode == "always_trust"
 
 
@@ -81,12 +83,14 @@ class ManageOnlyContext(BaseContext):
 def test_get_configurable_items_filters_manage_fields_without_permission():
     items = BaseContext.get_configurable_items(can_manage=False)
 
+    assert items["plugins"]["default"] == []
+    assert items["plugins"]["supports_all"] is False
     assert "system_prompt" in items
     assert items["preload_skills"]["default"] == []
     assert items["preload_skills"]["kind"] == "skills"
     assert items["mcps"]["default"] == []
     assert "默认不直接加载" in items["mcps"]["description"]
-    assert "MCP 依赖在激活后开放" in items["skills"]["description"]
+    assert "不授予工具或连接器能力" in items["skills"]["description"]
     assert "summary_threshold" not in items
     assert "summary_keep_messages" not in items
     assert "summary_prompt" not in items
@@ -123,6 +127,22 @@ def test_filter_agent_config_removes_manage_only_values_without_permission():
 
     assert filtered == {"context": {"system_prompt": "visible"}, "other": {"keep": True}}
     assert config_json["context"]["summary_threshold"] == 10
+
+
+async def test_runtime_keeps_saved_manage_only_values_and_write_rejects_changes():
+    """运行使用已保存参数；同一身份提交越权补丁时由写入服务拒绝。"""
+    from yuxi.modules.agents.services.configuration import prepare_agent_config_write
+
+    user = _user_with_permissions("agent:use")
+    saved = {"skills": [], "max_execution_steps": 47, "secret_setting": "saved"}
+    runtime = await context_module.normalize_agent_context_config(saved, db=None, user=user, context_schema=ManageOnlyContext)
+    assert (runtime["max_execution_steps"], runtime["secret_setting"]) == (47, "saved")
+    with pytest.raises(ValueError, match="不可写"):
+        await prepare_agent_config_write({"context": {"secret_setting": "changed"}}, db=None, user=user, context_schema=ManageOnlyContext)
+    allowed, _ = await prepare_agent_config_write(
+        {"context": {"system_prompt": "allowed"}}, db=None, user=user, context_schema=ManageOnlyContext
+    )
+    assert allowed == {"context": {"system_prompt": "allowed"}}
 
 
 def test_filter_agent_config_keeps_manage_only_values_with_permission():
@@ -222,7 +242,8 @@ async def test_normalize_agent_context_config_defaults_mcps_off_and_filters_expl
             types.SimpleNamespace(slug="mcp-b", name="MCP B", description="", enabled=True),
         ]
 
-    async def fake_get_enabled_mcp_servers(*, db=None):
+    async def fake_get_enabled_mcp_servers(*, db=None, direct_only=False):
+        assert direct_only is True
         return [server for server in await fake_get_all_mcp_servers(db) if server.slug == "mcp-a"]
 
     async def fake_list_skills(_db, _user):
@@ -353,7 +374,8 @@ async def test_prepare_agent_runtime_context_filters_resources_and_derives_runti
     async def fake_get_all_mcp_servers(_db):
         return [types.SimpleNamespace(slug="mcp-a", name="MCP A", description="", enabled=True)]
 
-    async def fake_get_enabled_mcp_servers(*, db=None):
+    async def fake_get_enabled_mcp_servers(*, db=None, direct_only=False):
+        assert direct_only is True
         return [server for server in await fake_get_all_mcp_servers(db) if server.slug == "mcp-a"]
 
     async def fake_list_skills(_db, _user):

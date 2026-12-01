@@ -40,9 +40,6 @@ async def test_builtin_skill_creation_does_not_resolve_system_as_user(monkeypatc
         name="Builtin",
         description="Builtin test",
         source_type="builtin",
-        tool_dependencies=[],
-        mcp_dependencies=[],
-        skill_dependencies=[],
         dir_path="skills/builtin-test",
         share_config={"version": 2, "read_scope": {"access_level": "global"}, "manage_scope": None},
         created_by="system",
@@ -50,6 +47,7 @@ async def test_builtin_skill_creation_does_not_resolve_system_as_user(monkeypatc
 
     assert captured_uids == [None]
     assert skill.created_by == "system"
+
 
 @pytest.mark.asyncio
 async def test_skill_repository_flushes_without_committing(monkeypatch) -> None:
@@ -73,9 +71,6 @@ async def test_skill_repository_flushes_without_committing(monkeypatch) -> None:
         name="Demo",
         description="demo",
         source_type="upload",
-        tool_dependencies=[],
-        mcp_dependencies=[],
-        skill_dependencies=[],
         dir_path="shared/demo",
         share_config={"version": 2, "read_scope": None, "manage_scope": None},
         created_by="user-1",

@@ -269,7 +269,7 @@ async def read_users(
     if page_result is None:
         raise ResourceNotFoundError("组织节点不存在")
     visible_rows, total = page_result
-    logger.info("用户列表分页查询完成：skip=%s limit=%s total=%s", skip, limit, total)
+    logger.info("用户列表分页查询完成：skip={} limit={} total={}", skip, limit, total)
     return [_serialize_managed_user(user, authorization, department_name) for user, department_name in visible_rows], total
 
 
@@ -278,6 +278,8 @@ async def read_user_access_options(
     skip: int = 0,
     limit: int = 100,
     keyword: str | None = None,
+    roles: list[str] | None = None,
+    include_uids: list[str] | None = None,
     department_id: int | None = None,
     direct: bool = False,
     authorization: AuthorizationContext,
@@ -289,11 +291,19 @@ async def read_user_access_options(
     载入内存后逐个判定；返回总数供接口适配分页。
     """
     page_result = await list_authorized_users_page(
-        authorization, "user:read", skip=skip, limit=limit, department_id=department_id, direct=direct, keyword=keyword, db=db
+        authorization, "user:read", skip=skip, limit=limit, department_id=department_id, direct=direct, keyword=keyword, roles=roles, db=db
     )
     if page_result is None:
         raise ResourceNotFoundError("组织节点不存在")
     visible_rows, total = page_result
+    present = {user.uid for user, _ in visible_rows}
+    missing = list(dict.fromkeys(uid for uid in include_uids or [] if uid not in present))
+    if missing:
+        selected = await list_authorized_users_page(
+            authorization, "user:read", department_id=department_id, direct=direct, uids=missing, limit=len(missing), db=db
+        )
+        if selected is not None:
+            visible_rows = [*visible_rows, *selected[0]]
     return [
         {
             "uid": user.uid,

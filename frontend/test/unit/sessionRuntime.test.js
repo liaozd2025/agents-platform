@@ -194,7 +194,7 @@ test('断线恢复的完成索引关闭旧思考，历史快照不会制造正�
   await h.reasoning('重放旧片段')
   assert.deepEqual(h.visible(), [])
   h.runtime.resetThreadExecution('thread')
-  await h.runtime.fetchThreadMessages({ threadId: 'thread', fresh: true })
+  await h.runtime.refreshThreadHistory('thread')
   assert.deepEqual(h.visible(), [])
   assert.equal(h.state.activeReasoning, null)
 })
@@ -297,8 +297,8 @@ test('重复启动同一轮不重连，另一视图读取同一份持久历史',
   await tick()
   await runtime.startRunStream('thread', 'run', null, { turnId: 'turn' })
   await Promise.all([
-    runtime.fetchThreadMessages({ threadId: 'thread' }),
-    runtime.fetchThreadMessages({ threadId: 'thread' })
+    runtime.refreshThreadHistory('thread'),
+    runtime.refreshThreadHistory('thread')
   ])
   assert.equal(histories, 1)
   assert.equal(runtime.threadRuns.thread[0].id, 'result-run')
@@ -323,7 +323,7 @@ test('最后一个视图释放后，迟到恢复和历史不能启动流或覆�
       releaseHistory = resolve
     })
   const resume = runtime.resumeActiveRunForThread('thread')
-  const history = runtime.fetchThreadMessages({ threadId: 'thread' })
+  const history = runtime.refreshThreadHistory('thread')
   await tick()
   detach()
   const detachNew = runtime.observeThread('thread', {})
@@ -388,7 +388,7 @@ for (const historyFails of [false, true]) {
         data: [item], yuxi: { runs: [] }, has_more: false, last_id: item.id
       }
     }
-    const old = runtime.fetchThreadMessages({ threadId: 'thread' })
+    const old = runtime.refreshThreadHistory('thread')
     await tick()
     const stream = runtime.startRunStream('thread', 'run', null, { turnId: 'turn' })
     await tick()
@@ -568,6 +568,38 @@ test('旧 checkpoint 查询不能覆盖新 Run 的状态事件', async (t) => {
   await stream
 })
 
+test('恢复人类操作使用持久等待点，状态面板的 checkpoint 不覆盖审批', async (t) => {
+  const { runtime } = setup(t)
+  t.after(runtime.observeThread('thread', {}))
+  api.getThreadTurn = async () => ({
+    id: 'turn', status: 'requires_action',
+    yuxi: {
+      current_run_id: 'run',
+      waitpoint: { id: 'waitpoint', run_id: 'run', kind: 'answer', questions: [{ question_id: 'q' }] },
+      output: [], runs: []
+    }
+  })
+  const previous = Promise.withResolvers()
+  api.getAgentState = t.mock.fn()
+  api.getAgentState.mock.mockImplementationOnce(() => previous.promise)
+  api.getAgentState.mock.mockImplementation(async () => ({
+    agent_state: { todos: ['面板任务'] },
+    interrupt: { run_id: 'run', questions: [{ question_id: 'old' }] }
+  }))
+  const oldState = runtime.fetchAgentState('thread')
+  await tick()
+  await runtime.restoreThreadWaitpoint('thread')
+  const freshState = runtime.fetchAgentState('thread')
+  assert.notEqual(freshState, oldState, '等待点必须独立读取面板状态')
+  assert.equal(await freshState, true)
+  previous.resolve({ agent_state: { todos: ['旧的面板任务'] } })
+  assert.equal(await oldState, false)
+  const state = runtime.getThreadState('thread')
+  assert.equal(state.pendingInterrupt.waitpointId, 'waitpoint')
+  assert.deepEqual(state.pendingInterrupt.questions, [{ question_id: 'q' }])
+  assert.deepEqual(state.agentState.todos, ['面板任务'])
+})
+
 test('分页历史合并更早内容，刷新跨过断线缺口且保留已加载页面', async (t) => {
   const { runtime } = setup(t)
   const detach = runtime.observeThread('thread', {})
@@ -589,22 +621,128 @@ test('分页历史合并更早内容，刷新跨过断线缺口且保留已加�
     const data = [index, index - 1].filter((id) => id > 0).map(item)
     return { data, last_id: data.at(-1)?.id || null, has_more: index > 2, yuxi: { runs: [] } }
   }
-  await runtime.fetchThreadMessages({ threadId: 'thread' })
+  await runtime.refreshThreadHistory('thread')
   assert.deepEqual(
     runtime.threadMessages.thread.map((message) => message.content),
     Array.from({ length: 6 }, (_, index) => `message ${index + 4}`)
   )
   assert.equal(runtime.historyPages.thread.hasMore, true)
-  await runtime.fetchThreadMessages({ threadId: 'thread', more: true })
+  await runtime.loadOlderHistory('thread')
   assert.equal(runtime.threadMessages.thread[0].content, 'message 1')
   latest = 17
-  await runtime.fetchThreadMessages({ threadId: 'thread', fresh: true })
+  await runtime.refreshThreadHistory('thread')
   assert.deepEqual(
     runtime.threadMessages.thread.map((message) => message.content),
     Array.from({ length: 17 }, (_, index) => `message ${index + 1}`)
   )
   assert.deepEqual(calls, [undefined, '8', '6', '4', '2', undefined, '16', '14', '12', '10'])
   detach()
+})
+
+test('指定旧 Turn 的内容和结果不替代新运行，也不改变会话分页游标', async (t) => {
+  const { runtime } = setup(t)
+  t.after(runtime.observeThread('thread', {}))
+  const item = (id, turnId, content, role = 'user') => ({
+    id: String(id), turn_id: turnId, type: 'message', role, status: 'completed',
+    phase: role === 'assistant' ? 'final_answer' : null,
+    content: [{ type: role === 'user' ? 'input_text' : 'output_text', text: content }],
+    yuxi: { message_id: id, run_id: `run-${turnId}` }
+  })
+  api.getPublicThread = async () => ({ id: 'thread', yuxi: { current_turn: { id: 'next' } } })
+  api.getThreadTurn = async (_id, turnId) => ({
+    id: turnId,
+    status: turnId === 'old' ? 'completed' : 'in_progress',
+    yuxi: {
+      current_run_id: `run-${turnId}`,
+      result_run_id: turnId === 'old' ? 'run-old' : null,
+      output: turnId === 'old' ? [item(3, 'old', '指定轮次的结果', 'assistant')] : [],
+      runs: [{ id: `run-${turnId}`, turn_id: turnId, status: turnId === 'old' ? 'completed' : 'running' }]
+    }
+  })
+  const reads = []
+  api.getSessionItems = async (_id, { turnId, after }) => {
+    reads.push([turnId, after])
+    const data = turnId === 'old'
+      ? [item(2, 'old', '指定轮次的输入')]
+      : [item(after ? Number(after) - 1 : 6, 'next', '会话窗口')]
+    return { data, last_id: data[0].id, has_more: !turnId && Number(data[0].id) > 4, yuxi: { runs: [] } }
+  }
+  await runtime.loadThread('thread')
+  assert.equal(runtime.getThreadState('thread').currentTurnId, 'next')
+  assert.equal(runtime.historyPages.thread.after, '4')
+  const earlier = await runtime.reconcileTurnHistory('thread', 'old')
+  assert.equal(earlier.yuxi.result_run_id, 'run-old')
+  assert.equal(runtime.historyPages.thread.after, '4')
+  assert.equal(runtime.getThreadState('thread').currentTurnId, 'next')
+  assert.equal(runtime.getThreadState('thread').activeRunId, 'run-next')
+  assert.deepEqual(runtime.threadMessages.thread.map(({ content }) => content),
+    ['指定轮次的输入', '指定轮次的结果', '会话窗口', '会话窗口', '会话窗口'])
+  assert.deepEqual(reads, [[undefined, undefined], [undefined, '6'], [undefined, '5'], ['old', undefined]])
+})
+
+test('在途读取不能覆盖更新的授权详情，详情读取本身不会加入侧栏', async (t) => {
+  const { runtime } = setup(t)
+  const { useChatThreadsStore } = await server.ssrLoadModule('/src/modules/session/model/chatThreads.js')
+  const sidebar = useChatThreadsStore()
+  t.after(runtime.observeThread('thread', {}))
+  const started = Promise.withResolvers()
+  const request = Promise.withResolvers()
+  api.getPublicThread = () => {
+    started.resolve()
+    return request.promise
+  }
+  const refresh = runtime.refreshThreadHistory('thread')
+  await started.promise
+  const state = runtime.peekThreadState('thread')
+  assert.equal(runtime.applyThreadDetail('thread', {
+    id: 'thread', agent: { id: 'a' }, status: 'idle',
+    yuxi: { title: '已保存的标题', archived: true, current_turn: null }
+  }, state), true)
+  request.resolve({
+    id: 'thread', agent: { id: 'a' }, status: 'idle',
+    yuxi: { title: '旧标题', archived: false, current_turn: null }
+  })
+  await refresh
+  assert.equal(state.detail.yuxi.title, '已保存的标题')
+  assert.equal(state.detail.yuxi.archived, true)
+  assert.deepEqual(sidebar.threads, [])
+  assert.equal(runtime.applyThreadDetail('inactive', { id: 'inactive', yuxi: {} }), false)
+  assert.equal(runtime.peekThreadState('inactive'), null)
+})
+
+test('已查看回执与会话修改分别发布未读和元数据', async (t) => {
+  const { runtime } = setup(t)
+  const { useChatThreadsStore } = await server.ssrLoadModule('/src/modules/session/model/chatThreads.js')
+  const sidebar = useChatThreadsStore()
+  t.after(runtime.observeThread('thread', {}))
+  const detail = (title, unread, status = 'in_progress') => ({
+    id: 'thread', agent: { id: 'a', model: 'model' }, status,
+    yuxi: { title, unread, archived: false, current_turn: null }
+  })
+  const original = detail('原有标题', true)
+  sidebar.threads = [original]
+  const state = runtime.peekThreadState('thread')
+  runtime.applyThreadDetail('thread', original, state)
+  const started = Promise.withResolvers()
+  const request = Promise.withResolvers()
+  api.getPublicThread = () => {
+    started.resolve()
+    return request.promise
+  }
+  const refresh = runtime.refreshThreadHistory('thread')
+  await started.promise
+  runtime.applyThreadViewed('thread', detail('已查看回执中的旧标题', false, 'completed'), state)
+  assert.equal(state.detail.yuxi.title, '原有标题')
+  assert.equal(sidebar.threads[0].status, 'in_progress')
+  request.resolve(detail('授权读取中的新标题', true))
+  await refresh
+  assert.equal(state.detail.yuxi.title, '授权读取中的新标题')
+  assert.equal(state.detail.yuxi.unread, false)
+  assert.equal(sidebar.threads[0].yuxi.unread, false)
+  runtime.applyThreadDetail('thread', detail('用户保存的新标题', true, 'completed'), state)
+  assert.equal(state.detail.yuxi.title, '用户保存的新标题')
+  assert.equal(state.detail.yuxi.unread, false)
+  assert.equal(state.detail.status, 'in_progress')
 })
 
 test('首次和追加各读取最多三页，短历史停止且并发追加共享同一窗口', async (t) => {
@@ -628,17 +766,17 @@ test('首次和追加各读取最多三页，短历史停止且并发追加共�
     })
     return { data, last_id: data.at(-1).id, has_more: newest > limit, yuxi: { runs: [] } }
   }
-  await runtime.fetchThreadMessages({ threadId: 'thread' })
+  await runtime.refreshThreadHistory('thread')
   assert.equal(runtime.threadMessages.thread.length, 300)
   assert.equal(runtime.threadMessages.thread[0].content, 'message 351')
   assert.equal(runtime.historyPages.thread.after, '351')
   await Promise.all([
-    runtime.fetchThreadMessages({ threadId: 'thread', more: true }),
-    runtime.fetchThreadMessages({ threadId: 'thread', more: true })
+    runtime.loadOlderHistory('thread'),
+    runtime.loadOlderHistory('thread')
   ])
   assert.equal(runtime.threadMessages.thread.length, 600)
   assert.equal(runtime.historyPages.thread.after, '51')
-  await runtime.fetchThreadMessages({ threadId: 'thread', more: true })
+  await runtime.loadOlderHistory('thread')
   assert.equal(runtime.threadMessages.thread.length, 650)
   assert.equal(runtime.threadMessages.thread[0].content, 'message 1')
   assert.equal(runtime.threadMessages.thread.at(-1).content, 'message 650')
@@ -650,10 +788,231 @@ test('首次和追加各读取最多三页，短历史停止且并发追加共�
   detach()
 })
 
+test('首次打开已结束的长轮次只补未读尾页，交错的其他轮次仍能向上翻到', async (t) => {
+  const { runtime } = setup(t)
+  const { useSessionFeedbackStore } = await server.ssrLoadModule('/src/modules/session/model/sessionFeedback.js')
+  const feedback = useSessionFeedbackStore()
+  let rating = 'like'
+  api.getSessionFeedback = async () => ({ items: [{ run_id: 'run', rating }] })
+  let completions = 0
+  const firstView = runtime.observeThread('thread', { onTerminalDetected: () => completions++ })
+  t.after(firstView)
+  const current = { id: 'turn', status: 'completed', current_run_id: 'run', result_run_id: 'run' }
+  api.getPublicThread = async () => ({ id: 'thread', yuxi: { current_turn: current } })
+  const item = (n) => ({
+    id: String(n), turn_id: n % 11 === 1 || n < 30 ? 'other' : 'turn',
+    type: 'message', role: 'user', status: 'completed',
+    content: [{ type: 'input_text', text: String(n) }], yuxi: { message_id: n }
+  })
+  const items = Array.from({ length: 410 }, (_, i) => item(410 - i))
+  const final = { ...item(411), id: 'final', role: 'assistant', phase: 'final_answer',
+    content: [{ type: 'output_text', text: '正式结果' }], yuxi: { message_id: 411, run_id: 'run' } }
+  api.getThreadTurn = async () => ({ id: 'turn', status: 'completed',
+    yuxi: { current_run_id: 'run', result_run_id: 'run', runs: [{ id: 'run', turn_id: 'turn', status: 'completed' }], output: [final] } })
+  const calls = [], transferred = []
+  let failTail = false
+  api.getSessionItems = async (_threadId, { after, turnId, limit }) => {
+    if (turnId && after && failTail) {
+      failTail = false
+      throw new Error('轮次尾页暂时不可用')
+    }
+    const source = turnId ? items.filter(item => item.turn_id === turnId) : items
+    const offset = after ? source.findIndex(item => item.id === after) + 1 : 0
+    assert.ok(!after || offset > 0, '游标必须属于被请求的范围')
+    const data = source.slice(offset, offset + limit)
+    calls.push([turnId ?? null, after ?? null])
+    transferred.push(...data.map(item => item.id))
+    return { data, has_more: offset + limit < source.length, last_id: data.at(-1)?.id, yuxi: { runs: [] } }
+  }
+  assert.equal(await runtime.loadThread('thread'), true)
+  const firstWindow = items.slice(0, 300)
+  const needed = items.filter((item, i) => i < 300 || item.turn_id === 'turn')
+  const projected = () => Object.keys(runtime.getThreadState('thread').itemState.items).sort()
+  assert.deepEqual(projected(), [...needed.map(i => i.id), 'final'].sort())
+  assert.equal(runtime.threadMessages.thread.at(-1).content, '正式结果')
+  assert.equal(feedback.getEntry('thread', 'run').record.rating, 'like')
+  assert.deepEqual(transferred.slice().sort(), needed.map(i => i.id).sort(), '同一公开 item 首读只传一次')
+  assert.deepEqual(calls, [[null, null], [null, '311'], [null, '211'], ['turn', '112']])
+  assert.equal(runtime.historyPages.thread.after, firstWindow.at(-1).id)
+  assert.equal(completions, 0, '打开历史不产生新的完成事件')
+  await runtime.loadOlderHistory('thread')
+  assert.deepEqual(projected(), [...items.map(i => i.id), 'final'].sort())
+  assert.equal(runtime.historyPages.thread.hasMore, false)
+  firstView()
+  t.after(runtime.observeThread('thread', {}))
+  rating = 'dislike'
+  failTail = true
+  await assert.rejects(runtime.loadThread('thread'), /轮次尾页暂时不可用/)
+  await runtime.reconcileCooperationSessions([{ session_id: 'thread', turn_id: 'turn', turn_status: 'completed',
+    current_run_id: 'run', result_run_id: 'run', run_status: 'completed' }])
+  assert.equal(runtime.getThreadState('thread').historyLoaded, false, '单轮恢复不能替代会话分页')
+  await runtime.loadThread('thread', { fresh: true })
+  assert.equal(feedback.getEntry('thread', 'run').record.rating, 'dislike')
+  assert.equal(runtime.historyPages.thread.after, '111')
+  await runtime.loadOlderHistory('thread')
+  assert.deepEqual(projected(), [...items.map(i => i.id), 'final'].sort())
+})
+
+test('首读历史期间有新输入且旧恢复在途，仍恢复唯一订阅', async (t) => {
+  const { runtime, counts } = setup(t)
+  t.after(runtime.observeThread('thread', {}))
+  const done = { id: 'done', status: 'completed', current_run_id: 'old', result_run_id: 'old' }
+  const next = { id: 'next', status: 'in_progress', current_run_id: 'new', result_run_id: null }
+  let current = done
+  const earlier = Promise.withResolvers()
+  let hold = true
+  api.getPublicThread = async () => {
+    if (hold) {
+      hold = false
+      return earlier.promise
+    }
+    return { id: 'thread', yuxi: { current_turn: current } }
+  }
+  api.getThreadTurn = async (_threadId, id) => {
+    const turn = id === done.id ? done : next
+    return { id, status: turn.status, yuxi: { ...turn, output: [], runs: [] } }
+  }
+  const input = { id: 'new-input', turn_id: 'next', type: 'message', role: 'user', status: 'completed',
+    content: [{ type: 'input_text', text: '外部提交的新输入' }], yuxi: { run_id: 'new', message_id: 2 } }
+  api.getSessionItems = async () => {
+    const data = current === next ? [input] : []
+    current = next
+    return { data, has_more: false, last_id: data.at(-1)?.id, yuxi: { runs: [] } }
+  }
+  const old = runtime.resumeActiveRunForThread('thread')
+  await tick()
+  const opening = runtime.loadThread('thread')
+  await tick()
+  earlier.resolve({ id: 'thread', yuxi: { current_turn: null } })
+  await Promise.all([old, opening])
+  assert.equal(counts().subscriptions, 1)
+  assert.equal(runtime.getThreadState('thread').activeRunId, 'new')
+  assert.deepEqual(runtime.threadMessages.thread.map(message => message.content), ['外部提交的新输入'])
+})
+
+for (const scenario of ['继续运行', '历史已经结束', '恢复期间结束']) {
+  test(`首读收到运行摘要时，${scenario}只应用当前 Run 的结果`, async (t) => {
+    const { runtime, counts } = setup(t)
+    let completions = 0
+    t.after(runtime.observeThread('thread', { onTerminalDetected: () => completions++ }))
+    const settlesDuringRestore = scenario === '恢复期间结束'
+    const running = scenario === '继续运行'
+    const current = () => ({
+      id: 'turn', status: completed ? 'completed' : 'in_progress', current_run_id: 'run',
+      result_run_id: completed ? 'run' : null
+    })
+    const run = () => ({ id: 'run', turn_id: 'turn', status: completed ? 'completed' : 'running' })
+    let completed = scenario === '历史已经结束'
+    let turnReads = 0
+    api.getPublicThread = async () => ({ id: 'thread', yuxi: { current_turn: current() } })
+    api.getThreadTurn = async () => {
+      if (++turnReads === 2 && settlesDuringRestore) completed = true
+      return { id: 'turn', status: current().status, yuxi: { ...current(), output: [], runs: [run()] } }
+    }
+    let reads = 0
+    const started = Promise.withResolvers(), gate = Promise.withResolvers()
+    api.getSessionItems = async () => {
+      reads++
+      started.resolve()
+      await gate.promise
+      const data = [{ id: 'input', turn_id: 'turn', type: 'message', role: 'user', status: 'completed',
+        content: [{ type: 'input_text', text: '持久输入' }], yuxi: { run_id: 'run', message_id: 1 } }]
+      return { data, has_more: false, last_id: data.at(-1)?.id, yuxi: { runs: [run()] } }
+    }
+    const opening = runtime.loadThread('thread')
+    await started.promise
+    const summary = [{ session_id: 'thread', turn_id: 'turn', turn_status: 'running',
+      current_run_id: scenario === '历史已经结束' ? 'old-run' : 'run', result_run_id: null, run_status: 'running' }]
+    const syncing = runtime.reconcileCooperationSessions(summary)
+    gate.resolve()
+    await Promise.all([opening, syncing])
+    assert.equal(counts().subscriptions, running ? 1 : 0)
+    assert.deepEqual(runtime.threadMessages.thread.map(m => m.content), ['持久输入'])
+    await runtime.reconcileCooperationSessions([{ ...summary[0], turn_status: running ? 'running' : 'completed',
+      current_run_id: 'run', result_run_id: current().result_run_id, run_status: run().status }])
+    assert.equal(reads, settlesDuringRestore ? 2 : 1)
+    assert.equal(completions, settlesDuringRestore ? 1 : 0)
+  })
+}
+
+for (const retry of ['手动重读', '在途协作摘要']) {
+  test(`初读详情失败后由${retry}恢复新输入和运行`, async (t) => {
+    const { runtime, counts } = setup(t)
+    t.after(runtime.observeThread('thread', {}))
+    const run = { id: 'run', turn_id: 'turn', status: 'running' }
+    const current = { id: 'turn', status: 'in_progress', current_run_id: 'run' }
+    const verifying = Promise.withResolvers()
+    const verification = Promise.withResolvers()
+    let detailReads = 0
+    let submitted = false
+    api.getPublicThread = async () => {
+      if (++detailReads === 2) {
+        verifying.resolve()
+        await verification.promise
+        throw new Error('连接中断')
+      }
+      return { id: 'thread', yuxi: { current_turn: submitted ? current : null } }
+    }
+    api.getThreadTurn = async () => ({ id: 'turn', status: current.status, yuxi: {
+      ...current, output: [], runs: [run] } })
+    const added = retry === '手动重读' ? 350 : 1
+    api.getSessionItems = async (_threadId, { after, limit }) => {
+      const first = after ? Number(after) - 1 : submitted ? added + 1 : 1
+      const data = Array.from({ length: Math.min(first, limit) }, (_, index) => {
+        const n = first - index
+        return { id: String(n), turn_id: n === 1 ? 'old' : 'turn', type: 'message', role: 'user', status: 'completed',
+          content: [{ type: 'input_text', text: `输入 ${n}` }], yuxi: { message_id: n, run_id: n === 1 ? 'old-run' : 'run' } }
+      })
+      return { data, last_id: data.at(-1)?.id, has_more: first > limit, yuxi: { runs: submitted ? [run] : [] } }
+    }
+    const opening = runtime.loadThread('thread')
+    const failed = assert.rejects(opening, /连接中断/)
+    await verifying.promise
+    submitted = true
+    const sync = retry === '在途协作摘要' && runtime.reconcileCooperationSessions([{
+      session_id: 'thread', turn_id: 'turn', turn_status: 'running', current_run_id: 'run', run_status: 'running'
+    }])
+    verification.resolve()
+    await failed
+    await (sync || runtime.loadThread('thread', { fresh: true }))
+    assert.equal(runtime.getThreadState('thread').activeRunId, 'run')
+    assert.equal(counts().subscriptions, 1)
+    assert.deepEqual(runtime.threadMessages.thread.map(message => message.content),
+      Array.from({ length: added + 1 }, (_, index) => `输入 ${index + 1}`))
+  })
+}
+
+test('首次会话页等待在途轮次页，保留会话范围的分页游标', async (t) => {
+  const { runtime } = setup(t)
+  t.after(runtime.observeThread('thread', {}))
+  const current = { id: 'turn', status: 'completed', current_run_id: 'run', result_run_id: 'run' }
+  api.getPublicThread = async () => ({ id: 'thread', yuxi: { current_turn: current } })
+  api.getThreadTurn = async () => ({ id: 'turn', status: 'completed', yuxi: { ...current, output: [], runs: [] } })
+  const started = Promise.withResolvers(), gate = Promise.withResolvers()
+  api.getSessionItems = async (_id, { turnId }) => {
+    started.resolve()
+    await gate.promise
+    const ids = turnId ? ['turn'] : ['turn', 'other']
+    return { data: ids.map((id, index) => ({ id, turn_id: id, type: 'message', role: 'user', status: 'completed',
+      content: [{ type: 'input_text', text: id }], yuxi: { message_id: 2 - index } })),
+    last_id: ids.at(-1), has_more: false, yuxi: { runs: [] } }
+  }
+  const prior = runtime.reconcileTurnHistory('thread', 'turn')
+  await started.promise
+  const terminal = runtime.reconcileTurnHistory('thread', 'turn')
+  await tick()
+  const opening = runtime.loadThread('thread')
+  await tick()
+  gate.resolve()
+  await Promise.all([prior, terminal, opening])
+  assert.equal(runtime.getThreadState('thread').historyLoaded, true)
+  assert.equal(runtime.historyPages.thread.after, 'other')
+})
+
 test('历史、流和完成后的显示由同一 item 集合派生，不依赖历史再同步', async (t) => {
   const h = setup(t)
   const detach = h.runtime.observeThread('thread', {})
-  await h.runtime.fetchThreadMessages({ threadId: 'thread' })
+  await h.runtime.refreshThreadHistory('thread')
   const stream = h.runtime.startRunStream('thread', 'run', null, { turnId: 'turn' })
   await tick()
   h.emit({ type: 'agent.session.turn.item.added', event_id: 'added', session_id: 'thread', turn_id: 'turn',
@@ -669,4 +1028,58 @@ test('历史、流和完成后的显示由同一 item 集合派生，不依赖�
   assert.equal(h.runtime.threadMessages.thread[0].content, 'one fact')
   detach()
   await stream
+})
+
+test('独立阅读装载共享历史与恢复；失败保持可重试而不是标成已就绪', async (t) => {
+  const { runtime, counts } = setup(t)
+  const left = runtime.observeThread('reading', {})
+  const right = runtime.observeThread('reading', {})
+  t.after(left)
+  t.after(right)
+  let reads = 0
+  api.getSessionItems = async () => {
+    reads++
+    if (reads === 1) throw new Error('历史读取失败')
+    return { data: [{ id: 'read', type: 'message', role: 'user', status: 'completed',
+      content: [{ type: 'input_text', text: '持久历史' }], yuxi: {} }], yuxi: { runs: [] }, has_more: false }
+  }
+  const failed = await Promise.allSettled([runtime.loadThread('reading'), runtime.loadThread('reading')])
+  assert.ok(failed.every((result) => result.status === 'rejected'))
+  assert.equal(runtime.getThreadState('reading').readingReady, false)
+  assert.equal(runtime.getThreadState('reading').readingError.message, '历史读取失败')
+  assert.equal(reads, 1)
+  assert.deepEqual(await Promise.all([runtime.loadThread('reading'), runtime.loadThread('reading')]), [true, true])
+  assert.equal(runtime.threadMessages.reading[0].content, '持久历史')
+  assert.equal(runtime.getThreadState('reading').readingError, null)
+  assert.equal(counts().subscriptions, 1)
+  assert.equal(reads, 2)
+  left()
+  assert.equal(counts().aborted, 0)
+  right()
+  assert.equal(counts().aborted, 1)
+  assert.equal(runtime.threadMessages.reading, undefined)
+})
+
+test('旧身份的在途历史与恢复不能写回同名 Thread 的新身份', async (t) => {
+  const { runtime } = setup(t)
+  const { useUserStore } = await server.ssrLoadModule('/src/modules/identity/index.js')
+  const user = useUserStore()
+  user.token = 'old-user'
+  const releaseOld = runtime.observeThread('same', {})
+  let resolveOld, started
+  const pending = new Promise((resolve) => { started = resolve })
+  const page = (text) => ({ data: [{ id: 'same-message', type: 'message', role: 'user', status: 'completed',
+    content: [{ type: 'input_text', text }], yuxi: {} }], yuxi: { runs: [] }, has_more: false })
+  api.getSessionItems = () => { started(); return new Promise((resolve) => { resolveOld = resolve }) }
+  const oldRead = runtime.loadThread('same')
+  await pending
+  user.token = 'new-user'
+  releaseOld()
+  const releaseNew = runtime.observeThread('same', {})
+  t.after(releaseNew)
+  api.getSessionItems = async () => page('新身份历史')
+  assert.equal(await runtime.loadThread('same'), true)
+  resolveOld(page('旧身份历史'))
+  assert.equal(await oldRead, false)
+  assert.deepEqual(runtime.threadMessages.same.map((message) => message.content), ['新身份历史'])
 })

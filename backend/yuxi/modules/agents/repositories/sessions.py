@@ -4,7 +4,7 @@
 
 import uuid as uuid_lib
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from yuxi.infrastructure.observability.logging import logger
@@ -159,10 +159,6 @@ class SessionRepository:
         )
         return bool(await self.db.scalar(select(or_(pending_input, active_turn, active_run))))
 
-    async def get_session_by_id(self, session_record_id: int) -> Session | None:
-        result = await self.db.execute(select(Session).where(Session.id == session_record_id))
-        return result.scalar_one_or_none()
-
     async def mark_thread_viewed(self, thread_id: str, run_id: str) -> bool:
         """更新查看目标并报告是否有持久变化，由用例提交。"""
         agent_session = await self.get_session_by_thread_id(thread_id)
@@ -171,6 +167,20 @@ class SessionRepository:
         agent_session.last_viewed_run_id = run_id
         await self.db.flush()
         return True
+
+    async def save_agent_state_view(self, *, uid: str, thread_id: str, payload: dict) -> None:
+        """按 checkpoint 版本顺序更新未删除会话的投影，保留会话更新时间。"""
+        stored_checkpoint_id = Session.agent_state_view["checkpoint_id"].as_string()
+        await self.db.execute(
+            update(Session)
+            .where(
+                Session.uid == str(uid),
+                Session.thread_id == thread_id,
+                Session.status != "deleted",
+                or_(stored_checkpoint_id.is_(None), stored_checkpoint_id <= payload["checkpoint_id"]),
+            )
+            .values(agent_state_view=payload, updated_at=Session.updated_at)
+        )
 
     async def list_public_sessions(
         self,

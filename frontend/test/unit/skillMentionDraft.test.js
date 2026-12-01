@@ -87,7 +87,7 @@ test('草稿写入后由对话页把光标定位到末尾，避免打字跑到 @
   const inputArea = source('modules/session/ui/AgentInputArea.vue')
   assert.match(inputArea, /focusEnd: \(\) => inputRef\.value\?\.focusEnd\(\)/)
 
-  const chat = source('modules/session/ui/SessionWorkspace.vue')
+  const chat = source('modules/session/ui/SessionThreadView.vue')
   assert.match(chat, /entryDraftHandoff\.take\(\)/)
   assert.match(chat, /nextTick\(\(\) => agentInputAreaRef\.value\?\.focusEnd\(\)\)/)
   const list = source('modules/extensions/ui/SkillCardList.vue')

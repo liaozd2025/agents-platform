@@ -1,6 +1,6 @@
 """用户资料与角色分配的写入命令。"""
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field
 
 
 class UserRoleAssignmentRequest(BaseModel):
@@ -46,7 +46,7 @@ class UserPasswordChange(BaseModel):
     """
 
     model_config = ConfigDict(extra="forbid")
-    old_password: str = Field(min_length=1)
+    old_password: str = Field(min_length=1, validation_alias=AliasChoices("current_password", "old_password"))
     new_password: str = Field(min_length=8)
 
 

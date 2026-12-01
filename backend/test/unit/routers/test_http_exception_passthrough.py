@@ -10,7 +10,6 @@ from fastapi import FastAPI, HTTPException, UploadFile
 from fastapi.testclient import TestClient
 
 import yuxi.api.routers.extensions.mcp as mcp_router
-import yuxi.api.routers.extensions.skills as skill_router
 import yuxi.api.routers.identity.auth as auth_router
 import yuxi.api.routers.knowledge.dashboard as knowledge_dashboard_router
 import yuxi.api.routers.knowledge.evaluation as knowledge_eval_router
@@ -35,7 +34,7 @@ from yuxi.api.dependencies.auth import get_authorization_context
         (
             knowledge_router.get_knowledge_bases,
             {},
-            knowledge_router.knowledge_base_manager,
+            knowledge_router.knowledge_access,
             "get_knowledge_bases_by_uid",
         ),
         (
@@ -44,18 +43,12 @@ from yuxi.api.dependencies.auth import get_authorization_context
             knowledge_eval_router.EvaluationService,
             "list_datasets",
         ),
-        (graph_router.get_graphs, {}, graph_router.knowledge_base, "get_knowledge_bases_by_uid"),
+        (graph_router.get_graphs, {}, graph_router.knowledge_access, "get_knowledge_bases_by_uid"),
         (
             knowledge_dashboard_router.read_knowledge_stats,
             {},
             knowledge_dashboard_router,
             "get_knowledge_stats",
-        ),
-        (
-            skill_router.get_skill_dependency_options_route,
-            {"slug": "private", "db": None},
-            skill_router,
-            "get_manageable_skill_or_raise",
         ),
         (mcp_router.get_mcp_servers, {"db": None}, mcp_router, "get_all_mcp_servers"),
         (system_router.reload_info_config, {}, system_router, "load_info_config"),
@@ -94,11 +87,15 @@ async def test_route_preserves_http_exception(monkeypatch, status_code, endpoint
 async def test_nested_mcp_connection_preserves_http_exception(monkeypatch):
     """内层连接捕获不能把 429 改写成 500。"""
     error = HTTPException(429, "请求过于频繁", headers={"Retry-After": "30"})
-    monkeypatch.setattr(mcp_router, "get_server_or_404", AsyncMock(return_value=SimpleNamespace()))
+    monkeypatch.setattr(mcp_router, "get_server_or_404", AsyncMock(return_value=SimpleNamespace(auth_mode="headers")))
     monkeypatch.setattr(mcp_router, "inspect_mcp_server_tools", AsyncMock(side_effect=error))
 
     with pytest.raises(HTTPException) as caught:
-        await mcp_router.test_mcp_server("remote", current_user=SimpleNamespace(uid="user-1"), db=None)
+        role = SimpleNamespace(
+            is_active=True, default_scope_type="all", default_departments=[], permissions=[SimpleNamespace(permission_key="mcp:manage")]
+        )
+        user = SimpleNamespace(uid="user-1", department_id=None, role_assignments=[SimpleNamespace(role=role, scope_mode="inherit")])
+        await mcp_router.test_mcp_server("remote", current_user=user, db=None)
 
     assert caught.value is error
 
@@ -176,7 +173,7 @@ def test_graph_configuration_error_response(monkeypatch, error, status_code, det
     [
         ("/knowledge/knowledge-bases", "get_knowledge_bases_by_uid", True),
         ("/knowledge/knowledge-bases/accessible", "get_knowledge_bases_by_uid", True),
-        ("/knowledge/types", "get_supported_kb_types", False),
+        ("/knowledge/types", "get_available_types", False),
         ("/knowledge/stats", "get_statistics", True),
     ],
 )
@@ -187,7 +184,12 @@ def test_knowledge_read_failure_is_not_empty_success(monkeypatch, path, method, 
     user = SimpleNamespace(uid="user-1", role="admin")
     app.dependency_overrides[get_authorization_context] = lambda: SimpleNamespace(user=user, has_permission=lambda _key: True)
     mock_type = AsyncMock if asynchronous else Mock
-    monkeypatch.setattr(knowledge_router.knowledge_base_manager, method, mock_type(side_effect=RuntimeError("storage down")))
+    target = {
+        "get_knowledge_bases_by_uid": knowledge_router.knowledge_access,
+        "get_statistics": knowledge_router.knowledge_statistics,
+        "get_available_types": knowledge_router.KnowledgeBaseFactory,
+    }.get(method, knowledge_router.knowledge_base_manager)
+    monkeypatch.setattr(target, method, mock_type(side_effect=RuntimeError("storage down")))
 
     response = TestClient(app).get(path)
 

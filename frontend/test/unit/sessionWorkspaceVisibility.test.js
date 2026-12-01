@@ -1,9 +1,31 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
-import { createSSRApp, h } from 'vue'
+import { createSSRApp, h, nextTick } from 'vue'
 import { renderToString } from 'vue/server-renderer'
 import { mountSessionWorkspace } from '../helpers/sessionWorkspace.js'
+
+test('根会话进入新等待点后刷新状态面板的检查点数据', async (t) => {
+  let observedState = { token_usage: { total_tokens: 10 } }
+  const { state, runtime } = await mountSessionWorkspace(t, undefined, { root: true, threadId: 'root' })
+  const thread = runtime.getThreadState('root')
+  t.mock.method(runtime, 'fetchAgentState', async () => { thread.agentState = observedState })
+  Object.assign(thread, { readingReady: true, isStreaming: true, turnStatus: 'in_progress' })
+  await nextTick()
+  assert.equal(state.currentAgentState.value.token_usage.total_tokens, 10)
+
+  observedState = { token_usage: { total_tokens: 35 } }
+  Object.assign(thread, {
+    isStreaming: false, turnStatus: 'requires_action', pendingInterrupt: { waitpointId: 'wait-1' }
+  })
+  await nextTick()
+  assert.equal(state.currentAgentState.value.token_usage.total_tokens, 35)
+
+  observedState = { token_usage: { total_tokens: 42 } }
+  thread.runStateVersion++
+  await nextTick()
+  assert.equal(state.currentAgentState.value.token_usage.total_tokens, 42, '同一等待点对账使旧读取失效后仍会刷新')
+})
 
 test('人工等待取消期间显示停止反馈，即使没有流和排队消息', async (t) => {
   const { state, runtime } = await mountSessionWorkspace(t, undefined, { threadId: 'thread' })
@@ -15,53 +37,37 @@ test('人工等待取消期间显示停止反馈，即使没有流和排队消�
   assert.equal(state.replyLoadingText.value, '正在停止，等待任务清理完成...')
 })
 
-test('隐藏成员标签继续接收终态，但不标已读或滚动；显示后恢复可见副作用', async (t) => {
-  const resumed = []
+test('隐藏成员标签继续接收终态但不标已读；显示后恢复可见副作用', async (t) => {
   const { state, props } = await mountSessionWorkspace(t, undefined, {
-    threadId: 'child', props: { visible: false }, runtime: { resumeQueuedInputs: (id) => resumed.push(id) }
+    threadId: 'child', props: { active: false }
   })
   const viewed = []
-  let scrolls = 0
   t.mock.method(state.chatThreadsStore, 'markThreadViewed', (id) => { viewed.push(id) })
-  t.mock.method(state.scrollController, 'scrollToBottom', () => { scrolls++ })
-  const complete = () => {
-    state.runtimeView.onTerminalDetected({ threadId: 'child', runId: 'run' })
-    state.runtimeView.onScrollToBottom()
-  }
+  const complete = (threadId = 'child') => state.handleTerminal({ threadId, runId: 'run' })
   complete()
-  assert.deepEqual(resumed, [], '恢复由共享运行内核负责')
   assert.deepEqual(viewed, [])
-  assert.equal(scrolls, 0)
-  props.visible = true
+  props.active = true
   complete()
   assert.deepEqual(viewed, ['child'])
-  assert.equal(scrolls, 1)
-  state.pageVisible.value = false
+  props.pageVisible = false
   complete()
   assert.deepEqual(viewed, ['child'])
-  assert.equal(scrolls, 1)
-  state.pageVisible.value = true
-  state.workspaceActivated.value = false
-  complete()
+  props.pageVisible = true
+  complete('other-thread')
   assert.deepEqual(viewed, ['child'])
-  assert.equal(scrolls, 1)
-  assert.equal(state.agentPanelFilesystemRefreshVersion.value, 4)
-  state.runtimeView.onTerminalDetected({ threadId: 'other-thread', runId: 'other-run' })
-  assert.equal(state.agentPanelFilesystemRefreshVersion.value, 4)
 })
 
 test('另一视图完成审批后，本视图立即解除旧等待点的输入遮罩', async (t) => {
   const { state, runtime } = await mountSessionWorkspace(t, undefined, { threadId: 'thread' })
   const shared = runtime.getThreadState('thread')
   const pending = { threadId: 'thread', kind: 'question', interruptedRunId: 'run', waitpointId: 'approval-1', questions: [{ question_id: 'q', question: '问题' }] }
-  shared.pendingInterrupt = pending
-  state.restorePendingInterruptForThread('thread')
+  Object.assign(shared, { currentTurnId: 'turn', activeRunId: 'run', turnStatus: 'requires_action', pendingInterrupt: pending })
   assert.equal(state.currentApprovalModalVisible.value, true)
   shared.pendingInterrupt = null
   assert.equal(state.currentApprovalModalVisible.value, false)
   shared.pendingInterrupt = { ...pending, interruptedRunId: 'run2', waitpointId: 'approval-2' }
   assert.equal(state.currentApprovalModalVisible.value, false)
-  state.restorePendingInterruptForThread('thread')
+  shared.activeRunId = 'run2'
   assert.equal(state.currentApprovalModalVisible.value, true)
 })
 
@@ -108,9 +114,9 @@ test('新建路由且没有线程才显示欢迎布局，加载和空消息不�
   for (const isNewSession of [false, true]) {
     for (const threadId of [null, 'created-thread']) {
       props.isNewSession = isNewSession
-      state.currentThreadId.value = threadId
+      state.currentChatId.value = threadId
       for (const isLoadingMessages of [false, true]) {
-        state.isLoadingMessages.value = isLoadingMessages
+        if (threadId) runtime.getThreadState(threadId).readingLoading = isLoadingMessages
         for (const runs of [[], [{ id: 'history' }]]) {
           runtime.threadRuns['created-thread'] = runs
           const html = await renderWorkspace(component, state)
@@ -122,38 +128,13 @@ test('新建路由且没有线程才显示欢迎布局，加载和空消息不�
     }
   }
   props.isNewSession = true
-  state.currentThreadId.value = null
+  state.currentChatId.value = null
   assert.equal(state.showStartScreen.value, true)
-  state.currentThreadId.value = 'just-created'
+  state.currentChatId.value = 'just-created'
   assert.equal(state.showStartScreen.value, false, '创建完成立即收起欢迎布局')
   props.isNewSession = false
-  state.currentThreadId.value = null
+  state.currentChatId.value = null
   assert.equal(state.showStartScreen.value, false, '已有会话加载时不显示欢迎布局')
-})
-
-test('智能体、历史和创建加载共用一个 Spin，加载不占据编辑器布局', async (t) => {
-  const { state, runtime, agentStore, component } = await mountSessionWorkspace(t, undefined, { threadId: 'thread', stubChildren: true })
-  const thread = runtime.getThreadState('thread')
-  let agentStatus = 'ready'
-  t.mock.method(agentStore, 'fetchAgentDetail', () => agentStatus === 'ready' ? Promise.resolve({ can_run: true }) : new Promise(() => {}))
-  for (const messages of [false, true]) {
-    for (const agent of ['ready', 'loading']) {
-      for (const creating of [false, true]) {
-        for (const historyLoaded of [false, true]) {
-          state.isLoadingMessages.value = messages
-          agentStatus = agent
-          const refresh = state.refreshSessionAgent('thread', 'agent')
-          if (agent === 'ready') await refresh
-          state.threadCreationInFlight.value = creating
-          thread.historyLoaded = historyLoaded
-          const html = await renderWorkspace(component, state)
-          const loading = creating || (!historyLoaded && (messages || agent === 'loading'))
-          assert.equal((html.match(/data-shared-spin/g) || []).length, loading ? 1 : 0)
-          assert.equal(html.includes('正在加载对话'), loading)
-        }
-      }
-    }
-  }
 })
 
 test('首条待消费输入只展示消息气泡，后续输入、暂停及附件准备保留队列入口', async (t) => {
@@ -202,20 +183,51 @@ test('首条输入在回复位置保留取消入口，取消期间禁用重复�
   }
 })
 
-test('仅有 warnings 时状态面板展示警告，警告清除后恢复空态', async (t) => {
-  const { state, runtime } = await mountSessionWorkspace(t, undefined, { threadId: 'thread' })
-  const thread = runtime.getThreadState('thread')
-  thread.agentState = { warnings: [
-    { code: 'mcp_unavailable', source: 'mcp:attendance', message: '考勤未连接' },
-    { code: 'mcp_unavailable', source: 'mcp:github', message: 'GitHub 未连接' }
-  ] }
-  assert.equal(state.hasVisibleStateSections.value, true)
-  thread.agentState = { warnings: [] }
-  assert.equal(state.hasVisibleStateSections.value, false)
+test('会话没有警告或模型样本时仍显示模型统计空态', async (t) => {
+  const { state, runtime, agentApi, component } = await mountSessionWorkspace(t, undefined, {
+    threadId: 'thread', root: true, stubChildren: true
+  })
+  const metrics = t.mock.method(agentApi, 'getThreadModelMetrics', async () => ({
+    average_ttft_ms: null, output_tokens_per_second: null, ttft_samples: 0, tps_samples: 0
+  }))
+  runtime.getThreadState('thread').agentState = { warnings: [] }
+  state.statePanelOpen.value = true
+  await nextTick()
+  await nextTick()
+  assert.equal(metrics.mock.calls[0].arguments[0], 'thread')
+  const app = createSSRApp({ ...component, setup: () => state })
+  app.config.warnHandler = () => {}
+  const html = await renderToString(app)
+  assert.equal((html.match(/暂无样本/g) || []).length, 2)
+  assert.ok(!html.includes('暂无状态内容'))
+})
+
+test('后台结束的调用在回到已打开的状态面板时计入统计', async (t) => {
+  const { state, agentApi } = await mountSessionWorkspace(t, undefined, { threadId: 'thread', root: true })
+  let samples = 1
+  const metrics = t.mock.method(agentApi, 'getThreadModelMetrics', async () => ({ ttft_samples: samples }))
+  state.statePanelOpen.value = true
+  await nextTick()
+  await nextTick()
+  assert.equal(state.modelMetrics.value.ttft_samples, 1)
+
+  document.visibilityState = 'hidden'
+  state.handlePageVisibilityChange()
+  await nextTick()
+  samples = 2
+  state.handleTerminal('thread')
+  await nextTick()
+  assert.equal(metrics.mock.callCount(), 1)
+
+  document.visibilityState = 'visible'
+  state.handlePageVisibilityChange()
+  await nextTick()
+  await nextTick()
+  assert.equal(state.modelMetrics.value.ttft_samples, 2)
 })
 
 test('状态警告逐条渲染安全文本，空列表不显示警告区域', async (t) => {
-  const { state, runtime, component } = await mountSessionWorkspace(t, undefined, { threadId: 'thread', stubChildren: true })
+  const { state, runtime, component } = await mountSessionWorkspace(t, undefined, { threadId: 'thread', root: true, stubChildren: true })
   const thread = runtime.getThreadState('thread')
   const renderState = async (warnings) => {
     thread.agentState = { warnings }

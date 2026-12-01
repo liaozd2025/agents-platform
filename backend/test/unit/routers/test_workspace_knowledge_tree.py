@@ -77,7 +77,11 @@ def _build_client(monkeypatch, fake_kb: FakeKnowledgeBase) -> TestClient:
         return User(username="user", uid="user", password_hash="x", department_id=1)
 
     app.dependency_overrides[workspace_router.require_knowledge_base_read] = fake_required_user
-    monkeypatch.setattr(workspace_router, "_get_knowledge_base", lambda: fake_kb)
+    from yuxi.modules.knowledge.services import access, documents
+
+    monkeypatch.setattr(access, "check_accessible", fake_kb.check_accessible)
+    monkeypatch.setattr(documents, "get_knowledge_base_document_support", fake_kb.get_knowledge_base_document_support)
+    monkeypatch.setattr(documents, "list_document_files", fake_kb.list_document_files)
     return TestClient(app)
 
 

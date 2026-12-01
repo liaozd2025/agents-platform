@@ -4,7 +4,7 @@ import test, { afterEach } from 'node:test'
 import { createRenderer, nextTick, ref, ssrContextKey } from 'vue'
 import { createPinia, disposePinia, setActivePinia } from 'pinia'
 import { matchedRouteKey, routerKey } from 'vue-router'
-import { message } from 'ant-design-vue'
+import { message, Modal } from 'ant-design-vue'
 import { createTestServer } from '../helpers/createTestServer.js'
 
 const cleanups = []
@@ -131,7 +131,7 @@ test('普通用户的私有智能体不提交共享配置，也不提供共享�
   assert.equal('publishing' in form, false)
 })
 
-test('管理员创建 Agent 默认私有，共享勾选设置权限范围', async () => {
+test('管理员创建 Agent 默认个人使用，切换团队共享设置权限范围', async () => {
   const { form } = await setupForm({})
   form.openCreate()
   form.agentForm.name = '资料助手'
@@ -139,7 +139,7 @@ test('管理员创建 Agent 默认私有，共享勾选设置权限范围', asyn
   assert.equal(form.buildAgentPayload().visibility, 'private')
   assert.equal('share_config' in form.buildAgentPayload(), false)
   form.agentForm.visibility = 'shared'
-  form.agentShareConfig.value = { version: 2, read_scope: { access_level: 'global' }, manage_scope: null }
+  assert.deepEqual(form.buildAgentPayload().share_config.read_scope, { access_level: 'global', department_ids: [], user_uids: [] })
   assert.equal(form.buildAgentPayload().visibility, 'shared')
   assert.equal(form.buildAgentPayload().share_config.read_scope.access_level, 'global')
   await form.toggleCreateAdvanced()
@@ -161,6 +161,7 @@ test('管理员将已有私有 Agent 共享，脏状态与保存都使用原定�
     share_config: { version: 2, read_scope: null, manage_scope: null }
   })
   await form.openEdit('owned-private')
+  assert.equal(form.agentShareConfig.value.read_scope.access_level, 'user')
   assert.equal(form.hasProfileChanges.value, false)
   assert.equal('visibility' in form.buildAgentPayload(), false)
   assert.equal('share_config' in form.buildAgentPayload(), false)
@@ -293,6 +294,7 @@ test('基本信息与高级配置共用一份草稿，等待时不能切换，�
   form.agentForm.name = '资料助手'
   form.beforeCreateSkillUpload({ name: 'guide.zip', size: 100 })
   await form.toggleCreateAdvanced()
+  form.agentForm.slug = 'research-assistant'
   form.runtimeConfig.value = { system_prompt: '整理资料', mcps: [] }
   form.saving.value = true
   await form.toggleCreateAdvanced()
@@ -305,6 +307,7 @@ test('基本信息与高级配置共用一份草稿，等待时不能切换，�
   assert.deepEqual(form.createContext.value, { system_prompt: '整理资料', mcps: [] })
   await form.saveAgent()
   assert.equal(writes[0].file.name, 'guide.zip')
+  assert.equal(writes[0].payload.slug, 'research-assistant')
   assert.equal(writes[0].payload.config_json.context.system_prompt, '整理资料')
 })
 
@@ -388,7 +391,8 @@ for (const outcome of ['pending', 'unknown', 'invalid']) {
   })
 }
 
-test('独立 MCP 创建阻止父提交，成功选择后取消 Agent 不发送创建请求', async () => {
+test('独立 MCP 创建阻止父提交，成功选择后确认放弃 Agent 不发送创建请求', async (t) => {
+  t.mock.method(Modal, 'confirm', ({ onOk }) => onOk())
   const { form, writes } = await setupForm({})
   form.openCreate()
   await form.toggleCreateAdvanced()
@@ -436,7 +440,8 @@ test('普通用户没有资源创建快捷入口，管理跳转不会丢失创�
   assert.deepEqual(writes, [])
 })
 
-test('切换后端与重新打开后，旧 Schema 响应不能覆盖当前草稿', async () => {
+test('切换后端与确认放弃后重新打开，旧 Schema 响应不能覆盖当前草稿', async (t) => {
+  t.mock.method(Modal, 'confirm', ({ onOk }) => onOk())
   const { form, deps } = await setupForm({})
   const reads = []
   deps.agentApi.getAgentBackendDetail = (backend) => new Promise((resolve) => reads.push({ backend, resolve }))
@@ -464,11 +469,10 @@ test('切换后端与重新打开后，旧 Schema 响应不能覆盖当前草稿
   assert.deepEqual(form.createContext.value, {})
 })
 
-test('专属 Skill mutation 等待时父级不关闭保存切换或打开，结束后恢复', async () => {
+test('专属 Skill 写入期间不能提交 Agent、上传头像或离开弹窗', async (t) => {
   const detail = { agent_id: 'bound-parent', name: '指南', backend_id: 'ChatbotAgent', visibility: 'private', can_manage: true }
   const { form, store, writes, navigations, routeGuards, deps } = await setupForm(detail)
   await form.openEdit(detail)
-  form.agentModalActiveTab.value = 'skill'
   form.agentForm.name = '修改名称'
   let rejectUpload
   deps.agentApi.uploadAgentBoundSkill = () => new Promise((_, reject) => { rejectUpload = reject })
@@ -476,15 +480,17 @@ test('专属 Skill mutation 等待时父级不关闭保存切换或打开，结�
   const pending = panel.upload({ name: 'guide.zip' })
   assert.equal(form.boundSkillSaving.value, true)
   assert.equal(routeGuards[0](), false, '浏览器返回也不能卸载上传组件')
+  const { userApi } = await currentServer.ssrLoadModule('/src/apis/user_api.js')
+  const uploadImage = t.mock.method(userApi, 'uploadImage', async () => ({ image_url: '/fixture.png' }))
+  assert.equal(form.beforeAgentIconUpload({ type: 'image/png', size: 64 }), false)
+  assert.equal(uploadImage.mock.callCount(), 0, 'Skill 写入期间不能发起头像上传')
   await form.closeAgentModal()
   await form.saveAgent()
-  form.selectAgentModalTab('basic')
   await form.openCreate()
   await form.openEdit({ agent_id: 'other' })
   await form.navigateToSkill({ name: 'ExtensionSkillDetail' })
   assert.equal(form.showAgentModal.value, true)
   assert.equal(form.editingAgentId.value, 'bound-parent')
-  assert.equal(form.agentModalActiveTab.value, 'skill')
   assert.deepEqual(writes, [])
   assert.deepEqual(navigations, [])
   assert.equal(store.selectedAgentId, 'bound-parent')
@@ -492,8 +498,6 @@ test('专属 Skill mutation 等待时父级不关闭保存切换或打开，结�
   await pending
   assert.equal(form.boundSkillSaving.value, false)
   assert.equal(routeGuards[0](), true)
-  form.selectAgentModalTab('basic')
-  assert.equal(form.agentModalActiveTab.value, 'basic')
   await form.saveAgent()
   assert.equal(writes.length, 1)
   assert.equal(writes[0].payload.name, '修改名称')

@@ -1,10 +1,11 @@
-from pathlib import Path
-import stat
 import runpy
+import stat
 import subprocess
+from pathlib import Path
 
 import pytest
 import yaml
+
 from test.unit.config._shared import load_compose, project_root
 
 
@@ -129,7 +130,7 @@ def test_runner_owns_legacy_resource_budget_and_worker_limit(filename):
     assert "/usr/local/bin/yuxi-sandbox-runner.py" in runner["command"]
     for name in ("SANDBOX_MEMORY_MB", "SANDBOX_TMPFS_MB", "SANDBOX_MAX_INSTANCES", "SANDBOX_MAX_INSTANCES_PER_USER"):
         assert runner["environment"][name] == "${" + name + ":-}"
-    assert compose["services"]["worker"]["environment"]["ARQ_MAX_JOBS"] == "${ARQ_MAX_JOBS:-${YUXI_WORKER_MAX_JOBS:-4}}"
+    assert compose["services"]["worker"]["environment"]["ARQ_MAX_JOBS"] == "${ARQ_MAX_JOBS:-${YUXI_WORKER_MAX_JOBS:-140}}"
 
 
 @pytest.mark.parametrize("filename", ["docker-compose.yml", "docker-compose.prod.yml"])

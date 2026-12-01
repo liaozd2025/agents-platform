@@ -150,6 +150,7 @@
                 />
                 <div class="benchmark-run-meta">
                   <span>{{ formatTime(selectedRun?.started_at) }} · {{ formatRunDuration(selectedRun) }}</span>
+                  <span v-if="selectedRun?.metrics?.warning" role="alert">{{ selectedRun.metrics.warning }}</span>
                 </div>
                 <span class="benchmark-run-status" :class="`status-${selectedRun?.status || 'unknown'}`">
                   {{ getRunStatusText(selectedRun?.status) }}
@@ -220,7 +221,10 @@
                         <small>{{ metric.label }}</small>
                         <strong>{{ formatMetric(metric.value) }}</strong>
                       </span>
-                      <span v-if="getRetrievalMetrics(record.metrics).length === 0" class="benchmark-cell-empty">-</span>
+                      <span v-if="record.metrics?.warning" class="benchmark-cell-empty" role="alert">
+                        {{ record.metrics.warning }}
+                      </span>
+                      <span v-else-if="getRetrievalMetrics(record.metrics).length === 0" class="benchmark-cell-empty">-</span>
                     </div>
                   </template>
                   <template v-else-if="column.key === 'answer_score'">
@@ -399,7 +403,7 @@ const runOptions = computed(() =>
 
 const getRunName = (run) => run?.name || run?.run_name || '未命名测试'
 const getRunStatusText = (status) =>
-  ({ running: '运行中', completed: '已完成', failed: '失败', paused: '已暂停' })[status] || '未知状态'
+  ({ running: '运行中', completed: '已完成', failed: '失败' })[status] || '未知状态'
 const formatMetric = (value) => (Number.isFinite(value) ? Number(value).toFixed(2) : '-')
 const formatScore = (value) => (Number.isFinite(value) ? `${(value * 100).toFixed(1)}%` : '-')
 const formatTime = (value) => (value ? new Date(value).toLocaleString('zh-CN') : '-')

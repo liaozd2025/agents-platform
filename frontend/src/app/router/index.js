@@ -1,6 +1,6 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import { useUserStore } from '@/modules/identity/model/user.js'
-import { canAccessRoute, getAuthenticatedHomePath } from '@/shared/lib/authNavigation.js'
+import { canAccessRoute, getAuthenticatedHomePath, SYSTEM_MANAGEMENT_PERMISSIONS } from '@/shared/lib/authNavigation.js'
 import { resolveAppNavigationPath, resolveAppSurface } from '@/shared/composables/useEmbedMode.js'
 import { sanitizeRedirect } from '@/modules/identity/model/oidcAutoStart.js'
 import { SETTINGS_ROUTES } from '@/shared/lib/settingsNavigation.js'
@@ -21,6 +21,11 @@ const createSettingsRoutes = (embedded = false) =>
   }))
 
 const AppLayout = () => import('@/app/layouts/AppLayout.vue')
+
+/** 在全局导航跟踪之后、下载受保护页面之前检查访客身份。 */
+function requireAuth(meta = {}) {
+  return { beforeEnter: redirectGuest, meta: { ...meta, requiresAuth: true } }
+}
 
 /** 将会话身份绑定到路由实例，保活页面不读取其他会话的路由参数。 */
 const sessionRouteProps = (route) => ({
@@ -50,10 +55,16 @@ const router = createRouter({
       meta: { requiresAuth: false }
     },
     {
+      path: '/auth/provider',
+      name: 'OIDCProvider',
+      component: () => import('@/pages/OIDCProviderView.vue'),
+      ...requireAuth()
+    },
+    {
       path: '/auth/cli/authorize',
       name: 'CLIAuthAuthorize',
       component: () => import('@/pages/CLIAuthAuthorizeView.vue'),
-      meta: { requiresAuth: true }
+      ...requireAuth()
     },
     {
       path: '/auth/mcp/authorize',
@@ -71,14 +82,14 @@ const router = createRouter({
           name: 'AgentComp',
           component: () => import('@/pages/AgentView.vue'),
           props: sessionRouteProps,
-          meta: { keepAlive: true, requiresAuth: true, requiredPermission: 'agent:use' }
+          ...requireAuth({ keepAlive: true })
         },
         {
           path: ':thread_id',
           name: 'AgentCompWithThreadId',
           component: () => import('@/pages/AgentView.vue'),
           props: sessionRouteProps,
-          meta: { keepAlive: true, requiresAuth: true, requiredPermission: 'agent:use' }
+          ...requireAuth({ keepAlive: true })
         }
       ]
     },
@@ -187,22 +198,21 @@ const router = createRouter({
           path: '',
           name: 'WorkspaceComp',
           component: () => import('../../pages/WorkspaceView.vue'),
-          meta: { keepAlive: true, requiresAuth: true }
+          ...requireAuth({ keepAlive: true })
         }
       ]
     },
     {
       path: '/dashboard',
       name: 'dashboard',
-      component: AppLayout,
-      children: [
-        {
-          path: '',
-          name: 'DashboardComp',
-          component: () => import('@/pages/DashboardView.vue'),
-          meta: { keepAlive: false, requiresAuth: true, requiredPermission: 'dashboard:view' }
+      redirect: (to) => {
+        const { tab, ...query } = to.query
+        return {
+          name: 'SystemManage',
+          query: { ...query, tab: tab === 'feedback' ? 'feedback' : 'overview' },
+          hash: to.hash
         }
-      ]
+      }
     },
     {
       path: '/agent-manage',
@@ -212,12 +222,20 @@ const router = createRouter({
         {
           path: '',
           name: 'AgentManageComp',
-          component: () => import('@/pages/AgentManageView.vue'),
-          meta: {
-            keepAlive: false,
-            requiresAuth: true,
-            requiredAnyPermissions: ['agent:use', 'agent:manage', 'model_provider:manage', 'api_key:manage_all']
-          }
+          component: () => import('../../pages/AgentManageView.vue'),
+          ...requireAuth({ keepAlive: false })
+        }
+      ]
+    },
+    {
+      path: '/system-manage',
+      component: AppLayout,
+      children: [
+        {
+          path: '',
+          name: 'SystemManage',
+          component: () => import('../../pages/SystemManageView.vue'),
+          ...requireAuth({ keepAlive: false, requiredAnyPermissions: SYSTEM_MANAGEMENT_PERMISSIONS })
         }
       ]
     },
@@ -230,51 +248,31 @@ const router = createRouter({
           path: '',
           name: 'ExtensionsComp',
           component: () => import('../../pages/ExtensionsView.vue'),
-          meta: {
-            keepAlive: false,
-            requiresAuth: true
-          },
+          ...requireAuth({ keepAlive: false }),
           children: [
             {
               path: 'knowledge-bases/:kbId',
               name: 'ExtensionKnowledgeBaseDetail',
               component: () => import('../../pages/KnowledgeBaseInfoView.vue'),
-              meta: {
-                keepAlive: false,
-                requiresAuth: true,
-                requiredAnyPermissions: ['knowledge_base:read', 'knowledge_base:manage']
-              }
+              ...requireAuth({ keepAlive: false, requiredAnyPermissions: ['knowledge_base:read', 'knowledge_base:manage'] })
             },
             {
               path: 'knowledge-bases/:kbId/evaluation/:datasetId',
               name: 'ExtensionEvaluationBenchmarkDetail',
               component: () => import('../../pages/EvaluationBenchmarkDetailView.vue'),
-              meta: {
-                keepAlive: false,
-                requiresAuth: true,
-                requiredPermission: 'knowledge_evaluation:manage',
-                requiredAnyPermissions: ['knowledge_base:read', 'knowledge_base:manage']
-              }
+              ...requireAuth({ keepAlive: false, requiredAnyPermissions: ['knowledge_base:read', 'knowledge_base:manage'], requiredPermission: 'knowledge_evaluation:manage' })
             },
             {
               path: 'mcp/:slug',
               name: 'ExtensionMcpDetail',
               component: () => import('../../modules/extensions/ui/McpDetailView.vue'),
-              meta: {
-                keepAlive: false,
-                requiresAuth: true,
-                requiredPermission: 'mcp:manage'
-              }
+              ...requireAuth({ keepAlive: false, requiredPermission: 'mcp:manage' })
             },
             {
               path: 'skill/:slug',
               name: 'ExtensionSkillDetail',
               component: () => import('../../modules/extensions/ui/SkillDetailView.vue'),
-              meta: {
-                keepAlive: false,
-                requiresAuth: true,
-                requiredAnyPermissions: ['skill:use', 'skill:manage']
-              }
+              ...requireAuth({ keepAlive: false })
             }
           ]
         }
@@ -290,56 +288,52 @@ const router = createRouter({
   ]
 })
 
-// 全局前置守卫
-router.beforeEach(async (to, from) => {
-  const embeddedTargetPath = resolveAppNavigationPath(
-    resolveAppSurface(from) === 'oa-embed',
-    to.path
-  )
-  if (embeddedTargetPath !== to.path) {
-    return { path: embeddedTargetPath, query: to.query, hash: to.hash }
-  }
-
-  // 检查路由是否需要认证
-  const requiresAuth = to.matched.some((record) => record.meta.requiresAuth === true)
-  const isEmbedRoute = to.matched.some((record) => record.meta.embed === true)
-
-  const userStore = useUserStore()
-
-  // 如果有 token 但用户信息未加载，先获取用户信息
-  if (!isEmbedRoute && userStore.token && !userStore.userId) {
-    try {
-      await userStore.getCurrentUser()
-    } catch (error) {
-      // 如果获取用户信息失败（如 token 过期），清除 token
-      console.error('获取用户信息失败:', error)
-      userStore.logout()
-    }
-  }
-
-  const isLoggedIn = userStore.isLoggedIn
-
-  // 嵌入页由 postMessage 握手后再渲染业务组件，不能在 yuxi:ready 前请求受保护接口。
-  if (isEmbedRoute && !userStore.userId) return true
-
-  // 如果路由需要认证但用户未登录
-  if (requiresAuth && !isLoggedIn) {
-    // 保存尝试访问的路径，登录后跳转
+/** 保存访客的登录返回目标；异步页面解析和身份恢复都可能遇到未登录状态。 */
+function redirectGuest(to) {
+  if (to.matched.some((record) => record.meta.embed)) return
+  if (to.matched.some((record) => record.meta.requiresAuth) && !useUserStore().isLoggedIn) {
     sessionStorage.setItem('redirect', to.fullPath)
     return '/login'
   }
+}
 
-  const authenticatedHomePath = resolveAppNavigationPath(
-    isEmbedRoute,
-    getAuthenticatedHomePath(userStore.hasPermission)
-  )
+// 按标签迁移已发布的管理链接，并保留标签之外的定位信息。
+router.beforeEach((to, from) => {
+  const path = resolveAppNavigationPath(resolveAppSurface(from) === 'oa-embed', to.path)
+  if (path !== to.path) return { path, query: to.query, hash: to.hash }
+  const { tab } = to.query
+  if (to.name === 'AgentManageComp' && (tab === 'providers' || tab === 'integration')) {
+    return { name: 'SystemManage', query: to.query, hash: to.hash }
+  }
+})
 
-  if (!canAccessRoute(to.matched, userStore.hasPermission)) {
-    return authenticatedHomePath
+// 已有凭据的身份恢复仍在导航跟踪之后，服务异常沿用 App 的重试界面。
+router.beforeResolve(async (to) => {
+  const userStore = useUserStore()
+
+  // 如果有 token 但用户信息未加载，先获取用户信息
+  const embedded = to.matched.some((record) => record.meta.embed)
+  if (embedded && !userStore.userId) return true
+  const requestToken = userStore.token
+  if (requestToken && !userStore.userId) {
+    try {
+      await userStore.getCurrentUser()
+    } catch (error) {
+      // 只处理当前凭据的错误；服务异常拒绝导航并保留重试能力。
+      if (userStore.token === requestToken) {
+        if (error.status !== 401) throw error
+        userStore.logout()
+      }
+    }
   }
 
+  const login = redirectGuest(to)
+  if (login) return login
+  if (!canAccessRoute(to.matched, userStore.hasPermission)) {
+    return resolveAppNavigationPath(embedded, getAuthenticatedHomePath(userStore.hasPermission))
+  }
   // 如果用户已登录但访问登录页，按 redirect 参数跳转
-  if (to.path === '/login' && isLoggedIn) {
+  if (to.path === '/login' && userStore.isLoggedIn) {
     return sanitizeRedirect(to.query.redirect)
   }
 

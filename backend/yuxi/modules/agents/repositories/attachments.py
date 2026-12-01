@@ -44,18 +44,13 @@ class AttachmentRepository:
             )
         )
 
-    async def list_for_thread(self, thread_id, uid, app_id, *, for_model=False) -> list[AgentAttachment]:
-        """模型只看到本次输入及此前已消费输入的就绪文件。"""
+    async def list_for_thread(self, thread_id, uid, app_id) -> list[AgentAttachment]:
+        """返回当前作用域中已提交到会话的文件。"""
         statement = (
             select(AgentAttachment)
             .join(AgentInput, AgentInput.id == AgentAttachment.input_id)
             .where(AgentInput.thread_id == thread_id, AgentAttachment.uid == uid, AgentAttachment.app_id == app_id)
         )
-        if for_model:
-            statement = statement.where(
-                AgentAttachment.status == "ready",
-                AgentInput.status == "consumed",
-            )
         return list(await self.db.scalars(statement.order_by(AgentAttachment.created_at, AgentAttachment.id)))
 
     async def list_for_input(self, input_id, *, lock=False) -> list[AgentAttachment]:
@@ -124,18 +119,31 @@ class AttachmentRepository:
             )
         )
 
-    async def prepared_sources(self, thread_id) -> list[AgentAttachment]:
-        """就绪提交后清理临时来源；失败保留位置供恢复循环重试。"""
-        return list(
-            await self.db.scalars(
-                select(AgentAttachment)
-                .join(AgentInput, AgentInput.id == AgentAttachment.input_id)
-                .where(
-                    AgentInput.thread_id == thread_id,
-                    AgentAttachment.status == "ready",
-                    AgentAttachment.object_name.is_not(None),
-                )
-                .order_by(AgentAttachment.id)
-                .with_for_update(of=AgentAttachment)
+    async def prepared_sources(self, thread_id) -> list[tuple[AgentAttachment, str]]:
+        """在所属 Thread 锁下读取就绪附件的来源及 Input 状态。"""
+        rows = await self.db.execute(
+            select(AgentAttachment, AgentInput.status)
+            .join(AgentInput, AgentInput.id == AgentAttachment.input_id)
+            .where(
+                AgentInput.thread_id == thread_id,
+                AgentAttachment.status == "ready",
+                AgentAttachment.object_name.is_not(None),
+            )
+            .order_by(AgentAttachment.id)
+            .with_for_update(of=AgentAttachment)
+        )
+        return [(attachment, input_status) for attachment, input_status in rows]
+
+    async def prepared_files_for_inputs(self, input_ids: list[str]) -> dict[str, list[AgentAttachment]]:
+        """读取候选 Input 中仍有临时来源的就绪附件。"""
+        rows = await self.db.scalars(
+            select(AgentAttachment).where(
+                AgentAttachment.input_id.in_(input_ids),
+                AgentAttachment.status == "ready",
+                AgentAttachment.object_name.is_not(None),
             )
         )
+        result: dict[str, list[AgentAttachment]] = {}
+        for attachment in rows:
+            result.setdefault(attachment.input_id, []).append(attachment)
+        return result

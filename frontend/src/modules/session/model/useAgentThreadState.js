@@ -12,7 +12,6 @@ export function useAgentThreadState({
 }) {
   const resetThreadUiState = (threadState) => {
     if (!threadState) return
-    threadState.replyLoadingVisible = false
     threadState.pendingInputId = null
     threadState.activeReasoning = null
     threadState.hiddenReasoningParts.clear()
@@ -26,7 +25,9 @@ export function useAgentThreadState({
         isStreaming: false,
         cancellationPending: false,
         cooperationWaiting: false,
+        settledCooperationTurns: new Map(),
         approvalSubmitting: false,
+        approvalModeSaving: false,
         runStateVersion: 0,
         runStreamAbortController: null,
         runReconnectTimer: null,
@@ -36,15 +37,20 @@ export function useAgentThreadState({
         hiddenReasoningParts: new Set(),
         currentTurnId: null,
         turnStatus: null,
+        detail: null,
+        detailVersion: 0,
+        viewedVersion: 0,
         activeRunSteerable: false,
         threadCursor: null,
-        replyLoadingVisible: false,
         pendingInputId: null,
         pendingInterrupt: null,
         agentStateRequestVersion: 0,
         itemState: createItemState(),
         optimisticInputs: {},
         historyLoaded: false,
+        readingReady: false,
+        readingLoading: false,
+        readingError: null,
         agentState: null,
         contextCompressing: false,
         queuedInputs: [],

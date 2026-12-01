@@ -3,7 +3,6 @@ from types import SimpleNamespace
 import pytest
 
 from yuxi.modules.models.providers.builtin import BUILTIN_PROVIDERS
-from yuxi.modules.models.tables import ModelProvider
 from yuxi.modules.models.providers.service import (
     _merge_builtin_model_modalities,
     _normalize_model_item,
@@ -15,6 +14,7 @@ from yuxi.modules.models.providers.service import (
     fetch_remote_models,
     update_provider_config,
 )
+from yuxi.modules.models.tables import ModelProvider
 
 
 @pytest.fixture(autouse=True)
@@ -467,9 +467,9 @@ def test_builtin_provider_templates_default_to_openai_provider_type():
         for provider in BUILTIN_PROVIDERS
     }
     assert provider_types == {"openai"}
-    providers_by_id = {provider["provider_id"]: provider for provider in BUILTIN_PROVIDERS}
-    assert providers_by_id["ollama"]["base_url"].endswith(":11434/v1")
-    assert providers_by_id["vllm"]["base_url"].endswith(":8000/v1")
+    # 企业 Ollama 实例使用 OpenAI 兼容协议。
+    assert any("ollama" in provider["provider_id"] for provider in BUILTIN_PROVIDERS)
+    assert "fluxionai" not in {provider["provider_id"] for provider in BUILTIN_PROVIDERS}
 
 
 @pytest.mark.parametrize(

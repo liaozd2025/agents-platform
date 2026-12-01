@@ -6,6 +6,7 @@ import { storeToRefs } from 'pinia'
 import { message } from 'ant-design-vue'
 import { MessageCirclePlus, PanelLeft, Search } from '@lucide/vue'
 import { useChatThreadsStore } from '../model/chatThreads'
+import { useSessionRuntimeStore } from '../model/sessionRuntime'
 import { useChatUIStore } from '../model/chatUI'
 import { useProjectsStore } from '@/modules/projects'
 import { useInfoStore } from '@/modules/settings'
@@ -26,26 +27,38 @@ const agentRouteName = (thread = false) => isEmbedded.value ? (thread ? 'EmbedAg
 const route = useRoute()
 const router = useRouter()
 const chatThreadsStore = useChatThreadsStore()
+const runtime = useSessionRuntimeStore()
 const projectsStore = useProjectsStore()
 const infoStore = useInfoStore()
 const userStore = useUserStore()
-const { threads, historyThreads, currentThreadId, hasMoreThreads, isLoadingMoreThreads, threadCreationInFlight } =
-  storeToRefs(chatThreadsStore)
+const {
+  threads,
+  hasLoadedThreads,
+  threadsLoadError,
+  hasMoreThreads,
+  isLoadingMoreThreads,
+  threadCreationInFlight
+} = storeToRefs(chatThreadsStore)
 const { projects, isLoading: projectsLoading, error: projectsError } = storeToRefs(projectsStore)
 const { sessionsPinned, sessionPeekOpen, projectPendingId } = storeToRefs(useChatUIStore())
 const sessionPanel = ref(null)
 const sessionTrigger = ref(null)
 const sessionSearchOpen = ref(false)
-const isAgentView = computed(() => ['AgentComp', 'AgentCompWithThreadId', 'EmbedAgent', 'EmbedAgentWithThreadId'].includes(route.name))
-const activeSessionThreadId = computed(() => (isAgentView.value ? currentThreadId.value : null))
-const productName = computed(() => infoStore.branding.sidebar_name || infoStore.branding.name || '智能体平台')
+const isAgentView = computed(() => ['AgentComp', 'AgentCompWithThreadId'].includes(route.name))
+const activeSessionThreadId = computed(() =>
+  isAgentView.value ? route.params.thread_id || null : null
+)
+const productName = computed(() => infoStore.branding.name || 'Yuxi')
 const visible = computed(() =>
   props.panel ? props.active && (sessionsPinned.value || sessionPeekOpen.value) : props.visible
 )
-/** 侧栏与搜索最近记录仅列用户主动创建且未归档的会话；任务详情仍可由来源打开。 */
+/** 侧栏与搜索只列顶层且未归档的会话；归档会话仍可经 URL 打开。 */
 const visibleThreads = computed(() =>
-  historyThreads.value.filter((thread) => !thread.yuxi?.parent_session_id && !thread.yuxi?.archived)
+  hasLoadedThreads.value
+    ? threads.value.filter((thread) => !thread.yuxi?.parent_session_id && !thread.yuxi?.archived)
+    : []
 )
+const chatsLoading = computed(() => !hasLoadedThreads.value && !threadsLoadError.value)
 let sessionCloseTimer
 
 /** 打开临时面板，悬停不改变焦点与常驻偏好。 */
@@ -123,6 +136,11 @@ onClickOutside(
   { ignore: [sessionTrigger, '.ant-dropdown', '.ant-modal-root', '.global-search-overlay'] }
 )
 watch(
+  () => userStore.userId,
+  () => { sessionSearchOpen.value = false },
+  { flush: 'sync' }
+)
+watch(
   () => props.active,
   (active) => {
     if (!active && props.panel) {
@@ -146,34 +164,43 @@ onUnmounted(() => {
 })
 defineExpose({ openSessionSearch, sessionSearchOpen })
 
-/** 项目加载失败保留原来的重试入口。 */
-const loadProjects = () => projectsStore.loadProjects()
-const handleSelectChat = (threadId) => {
-  if (!threadId) return
-  if (!chatThreadsStore.setCurrentThreadId(threadId)) return
-  router.push({ name: agentRouteName(true), params: { thread_id: threadId } })
+/** 已有列表时刷新失败才提示；首次失败仍只用行内错误。 */
+const loadProjects = () => {
+  const refresh = projectsStore.hasLoaded
+  return projectsStore.loadProjects().catch(() => {
+    if (refresh) message.error('项目刷新失败')
+  })
 }
-
-const handleSearchThreadFound = (thread) => {
-  chatThreadsStore.upsertThread(thread)
+const chatsRefreshing = ref(false)
+/** 手动重新读取对话，刷新期间保留已有列表。 */
+const retryChats = async () => {
+  chatsRefreshing.value = true
+  try {
+    await chatThreadsStore.loadThreads()
+  } catch {
+    // 请求错误由对话 store 统一提示。
+  } finally {
+    chatsRefreshing.value = false
+  }
+}
+const handleSelectChat = (threadId) => {
+  if (!threadId || threadCreationInFlight.value) return
+  return router.push({ name: 'AgentCompWithThreadId', params: { thread_id: threadId } })
 }
 
 const handleSearchSelectThread = (thread) => {
   if (!thread?.id) return
-  chatThreadsStore.upsertThread(thread)
   handleSelectChat(thread.id)
 }
 
 const handleCreateSessionFromSearch = () => {
-  if (!chatThreadsStore.setCurrentThreadId(null)) return
-  router.push({ name: agentRouteName() })
+  if (threadCreationInFlight.value) return
+  return router.push({ name: 'AgentComp' })
 }
 
-const handleCreateProjectChat = async (projectId) => {
+const handleCreateProjectChat = (projectId) => {
   if (!projectId || projectPendingId.value || threadCreationInFlight.value) return
-  const initiatingUserId = userStore.userId
-  await router.push({ name: agentRouteName(), query: { project_id: projectId } })
-  if (userStore.userId === initiatingUserId) chatThreadsStore.setCurrentThreadId(null)
+  return router.push({ name: 'AgentComp', query: { project_id: projectId } })
 }
 
 const searchWorkspace = (query) => searchWorkspaceFiles(query)
@@ -187,9 +214,11 @@ const handleSearchSelectFile = (entry) => {
 const handleArchiveChat = async (threadId) => {
   if (!threadId) return
   const initiatingUserId = userStore.userId
+  const state = runtime.peekThreadState(threadId)
   try {
-    await chatThreadsStore.archiveThread(threadId)
+    const detail = await chatThreadsStore.archiveThread(threadId)
     if (userStore.userId !== initiatingUserId) return
+    if (state) runtime.applyThreadDetail(threadId, detail, state)
     if (route.params.thread_id === threadId) {
       await router.replace({ name: agentRouteName() })
     }
@@ -199,8 +228,10 @@ const handleArchiveChat = async (threadId) => {
 }
 
 const handleRenameChat = async ({ chatId, title }) => {
+  const state = runtime.peekThreadState(chatId)
   try {
-    await chatThreadsStore.updateThread(chatId, title)
+    const detail = await chatThreadsStore.updateThread(chatId, title)
+    if (state) runtime.applyThreadDetail(chatId, detail, state)
   } catch (error) {
     console.warn('重命名对话失败:', error)
   }
@@ -209,8 +240,10 @@ const handleRenameChat = async ({ chatId, title }) => {
 const handleTogglePinChat = async (threadId) => {
   const thread = threads.value.find((item) => item.id === threadId)
   if (!thread) return
+  const state = runtime.peekThreadState(threadId)
   try {
-    await chatThreadsStore.updateThread(threadId, null, !thread.yuxi.is_pinned)
+    const detail = await chatThreadsStore.updateThread(threadId, null, !thread.yuxi.is_pinned)
+    if (state) runtime.applyThreadDetail(threadId, detail, state)
     await chatThreadsStore.loadThreads()
   } catch (error) {
     console.warn('更新置顶状态失败:', error)
@@ -246,8 +279,10 @@ const handleDeleteProject = async (projectId) => {
     })
     if (userStore.userId !== initiatingUserId) return
     projectsStore.removeProject(projectId)
-    if (removedThreadIds.includes(route.params.thread_id)) {
-      await router.replace({ name: agentRouteName() })
+    const routedThreadId = route.params.thread_id
+    if (removedThreadIds.includes(routedThreadId) ||
+        runtime.peekThreadState(routedThreadId)?.detail?.yuxi.project_id === projectId) {
+      await router.replace({ name: 'AgentComp' })
     }
     message.success('项目已删除，其中对话已归档，项目文件夹已保留')
   } catch (error) {
@@ -258,7 +293,7 @@ const handleDeleteProject = async (projectId) => {
 }
 </script>
 <template>
-  <div class="session-navigation" :class="{ 'session-panel-shell': panel }">
+  <div v-show="!panel || active" class="session-navigation" :class="{ 'session-panel-shell': panel }">
     <div
       v-if="panel && active && !sessionsPinned"
       ref="sessionTrigger"
@@ -330,8 +365,12 @@ const handleDeleteProject = async (projectId) => {
           class="sidebar-sessions"
           :current-chat-id="activeSessionThreadId"
           :chats-list="visibleThreads"
+          :chats-loading="chatsLoading"
+          :chats-refreshing="chatsRefreshing"
+          :chats-error="threadsLoadError"
           :projects="projects"
           :projects-loading="projectsLoading && !projectsStore.hasLoaded"
+          :projects-refreshing="projectsLoading"
           :projects-error="projectsStore.hasLoaded ? '' : projectsError"
           :project-pending-id="projectPendingId"
           :has-more-chats="hasMoreThreads"
@@ -344,6 +383,7 @@ const handleDeleteProject = async (projectId) => {
           @delete-project="handleDeleteProject"
           @create-project-chat="handleCreateProjectChat"
           @retry-projects="loadProjects"
+          @retry-chats="retryChats"
           @load-more-chats="() => chatThreadsStore.loadMoreThreads()"
         />
       </div>
@@ -358,7 +398,6 @@ const handleDeleteProject = async (projectId) => {
       file-scope-hint="仅搜索个人空间，不包含知识库文件。"
       @select-thread="handleSearchSelectThread"
       @create-thread="handleCreateSessionFromSearch"
-      @thread-found="handleSearchThreadFound"
       @select-file="handleSearchSelectFile"
     />
   </div>

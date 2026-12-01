@@ -11,8 +11,8 @@ from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from yuxi.infrastructure.postgres.models import load_models
 from yuxi.infrastructure.postgres.base import BusinessBase
+from yuxi.infrastructure.postgres.models import load_models
 from yuxi.modules.agents.models.definitions import Agent
 from yuxi.modules.agents.models.feedback import AgentFeedbackRecord
 from yuxi.modules.agents.models.messages import Message
@@ -20,8 +20,14 @@ from yuxi.modules.agents.models.runs import AgentRun
 from yuxi.modules.agents.models.sessions import Session
 from yuxi.modules.agents.models.turns import AgentTurn
 from yuxi.modules.agents.runtime.middlewares.authorization import AgentExecutionRevoked
-from yuxi.modules.agents.services.feedback import list_feedback, mark_run_for_improvement, remove_user_feedback, save_user_feedback
 from yuxi.modules.agents.scope import ActorScope
+from yuxi.modules.agents.services.feedback import (
+    list_feedback,
+    list_feedback_agent_options,
+    mark_run_for_improvement,
+    remove_user_feedback,
+    save_user_feedback,
+)
 from yuxi.modules.identity.models import User
 from yuxi.modules.workspace.models import Project
 from yuxi.shared.datetime import utc_now
@@ -61,7 +67,7 @@ async def feedback_db():
         async with engine.begin() as conn:
             await conn.run_sync(BusinessBase.metadata.create_all)
         async with sessions() as db:
-            db.add(User(username="feedback-user", uid="feedback-user", password_hash="unused", role="user"))
+            db.add(User(username="feedback-user", uid="feedback-user", password_hash="unused"))
             await db.flush()
             db.add(
                 Project(
@@ -299,7 +305,7 @@ async def test_database_rejects_malformed_feedback(feedback_db, values):
 async def test_platform_query_guards_cursor_and_deleted_session(feedback_db):
     """集中查询不泄漏清单，游标受过滤约束，删除后所有查询隐藏记录。"""
     record = await save_rating(feedback_db)
-    platform = ActorScope(uid="platform", app_id=None, is_superadmin=True)
+    platform = ActorScope(uid="platform", app_id=None, can_view_platform_feedback=True)
     async with feedback_db() as db:
         page = await list_feedback(db=db, scope=platform, platform=True)
         assert page["items"][0]["id"] == record["id"]
@@ -321,7 +327,9 @@ async def test_platform_query_guards_cursor_and_deleted_session(feedback_db):
             await list_feedback(db=db, scope=platform, platform=True, source="agent", after=record["id"])
         assert isinstance(exc.value, InvalidOperationError)
         with pytest.raises(DomainError) as exc:
-            await list_feedback(db=db, scope=ActorScope(uid="platform", app_id="app", api_key_id=1, is_superadmin=True), platform=True)
+            await list_feedback(
+                db=db, scope=ActorScope(uid="platform", app_id="app", api_key_id=1, can_view_platform_feedback=True), platform=True
+            )
         assert isinstance(exc.value, PermissionDeniedError)
         await db.execute(update(Session).values(status="deleted"))
         await db.commit()
@@ -336,3 +344,20 @@ async def test_platform_query_guards_cursor_and_deleted_session(feedback_db):
         await db.commit()
     async with feedback_db() as db:
         assert await db.scalar(select(func.count()).select_from(AgentFeedbackRecord)) == 0
+
+
+async def test_deleted_agent_stays_named_in_feedback_list_and_filter(feedback_db):
+    """删除智能体行后，反馈仍可按同一展示名筛选，记录条数不变。"""
+    record = await save_rating(feedback_db)
+    platform = ActorScope(uid="platform", app_id=None, can_view_platform_feedback=True)
+    async with feedback_db() as db:
+        page = await list_feedback(db=db, scope=platform, platform=True)
+        assert page["items"][0]["agent_name"] == "Agent"
+        await db.execute(delete(Agent))
+        await db.commit()
+    async with feedback_db() as db:
+        page = await list_feedback(db=db, scope=platform, platform=True)
+        assert [item["id"] for item in page["items"]] == [record["id"]]
+        assert page["items"][0]["agent_name"] == "未登记智能体（agent）"
+        options = await list_feedback_agent_options(db=db, scope=platform, platform=True)
+        assert options["agents"] == [{"agent_id": "agent", "name": "未登记智能体（agent）"}]

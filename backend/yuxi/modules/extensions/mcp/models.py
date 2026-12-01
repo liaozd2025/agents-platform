@@ -4,6 +4,7 @@ from typing import Any
 
 from sqlalchemy import (
     JSON,
+    Boolean,
     CheckConstraint,
     Column,
     DateTime,
@@ -12,6 +13,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    false,
 )
 
 from yuxi.infrastructure.postgres.base import BusinessBase as Base
@@ -36,13 +38,14 @@ class MCPServer(Base):
     sse_read_timeout = Column(Integer, nullable=True, comment="SSE 读取超时（秒）")
 
     auth_mode = Column(String(20), nullable=False, default="headers", server_default="headers")
+    api_key_header = Column(String(128), nullable=True)
     oauth_config = Column(JSON, nullable=True)
     oauth_secret = Column(Text, nullable=True)
     oauth_registration = Column(Text, nullable=True)
 
-    # UI 增强字段
     tags = Column(JSON, nullable=True)
     icon = Column(String(255), nullable=True)
+    code_owned = Column(Boolean, nullable=False, default=False, server_default=false(), comment="由代码发布的内置连接")
 
     # 状态字段
     enabled = Column(Integer, nullable=False, default=1, comment="是否启用：1=是，0=否")
@@ -62,12 +65,13 @@ class MCPServer(Base):
             "slug": self.slug,
             "name": self.name,
             "description": self.description,
-            "tags": self.tags or [],
-            "icon": self.icon,
             "transport": self.transport,
             "url": self.url,
             "headers": self.headers or {},
             "auth_mode": self.auth_mode or "headers",
+            "tags": self.tags or [],
+            "icon": self.icon,
+            "api_key_header": self.api_key_header,
             "oauth_config": self.oauth_config,
             "oauth_client_secret_set": bool(self.oauth_secret),
             "timeout": self.timeout,

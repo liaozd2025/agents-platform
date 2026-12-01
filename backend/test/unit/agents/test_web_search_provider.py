@@ -13,7 +13,8 @@ from yuxi.modules.agents.tool_results import normalize_tool_result
 from yuxi.modules.extensions.options import WEB_PROVIDER_OPTIONS
 from yuxi.modules.extensions.tools.builtin.web_search import web_fetch, web_search
 from yuxi.modules.extensions.tools.registry import get_all_tool_instances
-from yuxi.modules.extensions.web import providers as web_providers, services
+from yuxi.modules.extensions.web import providers as web_providers
+from yuxi.modules.extensions.web import services
 from yuxi.modules.extensions.web.schemas import FetchInput, SearchInput
 from yuxi.shared.errors import InvalidInputError, OperationTimeoutError, UpstreamError
 
@@ -297,11 +298,16 @@ async def test_defaults_honor_environment_and_do_not_replace_explicit_missing_ke
 async def test_runtime_excludes_unconfigured_web_tools_and_binds_after_configuration(monkeypatch, configured):
     """稳定注册不代表可执行能力，新装配必须依据有效凭据。"""
     from types import SimpleNamespace
+
     from yuxi.modules.extensions.tools.runtime import resolve_configured_runtime_tools
 
     context = SimpleNamespace(tools=["web_search", "web_fetch"], mcps=[], skill_runtime_snapshot=None)
     configured["keys"] = {provider: "" for provider in WEB_PROVIDER_OPTIONS}
-    assert {tool.name for tool in await resolve_configured_runtime_tools(context)} == {"ask_user_question", "mark_for_improvement"}
+    assert {tool.name for tool in await resolve_configured_runtime_tools(context)} == {
+        "ask_user_question",
+        "mark_for_improvement",
+        "query_product_facts",
+    }
     configured["keys"]["doubao"] = "new-doubao-key"
     configured["keys"]["deepseek"] = "new-deepseek-key"
     assert {tool.name for tool in await resolve_configured_runtime_tools(context)} >= {"web_search", "web_fetch"}

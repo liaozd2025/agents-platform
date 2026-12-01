@@ -34,9 +34,7 @@ def _with_temp_file(data: bytes) -> str:
         handle.close()
 
 
-def _normalize_source(
-    mapping: dict, *, object_key: str, filename: str, digest: str, size: int
-) -> dict:
+def _normalize_source(mapping: dict, *, object_key: str, filename: str, digest: str, size: int) -> dict:
     """把引擎写的本地临时路径换成对象存储地址，避免持久化无意义的临时路径。"""
     mapping["source"] = {
         "path": f"minio://{objects.BUCKET}/{object_key}",
@@ -49,11 +47,7 @@ def _normalize_source(
 
 def _needs_review(candidates: list[dict]) -> int:
     """统计仍需人工确认的候选数量。"""
-    return sum(
-        1
-        for item in candidates
-        if (item.get("policy") or "auto") == "review" and not item.get("reviewed")
-    )
+    return sum(1 for item in candidates if (item.get("policy") or "auto") == "review" and not item.get("reviewed"))
 
 
 def _summarize(mapping: dict, candidates: list[dict]) -> dict[str, int | float | None]:
@@ -76,8 +70,7 @@ def type_summary(mapping: dict) -> dict:
     stats = mapping.get("stats") or {}
     by_slot = stats.get("by_slot") or {}
     top_slots = [
-        {"name": engine.slot_label(slot), "count": count}
-        for slot, count in sorted(by_slot.items(), key=lambda item: -item[1])[:3]
+        {"name": engine.slot_label(slot), "count": count} for slot, count in sorted(by_slot.items(), key=lambda item: -item[1])[:3]
     ]
     return {
         "blocked": stats.get("non_fillable", 0),
@@ -99,9 +92,7 @@ def _analyze_sync(data: bytes, template_id: str, threshold: float) -> tuple[dict
         os.unlink(path)
 
 
-def _recompose_sync(
-    data: bytes, mapping: dict, decisions: list[dict], threshold: float
-) -> tuple[dict, list[dict]]:
+def _recompose_sync(data: bytes, mapping: dict, decisions: list[dict], threshold: float) -> tuple[dict, list[dict]]:
     """按人工决策重算映射；候选必须与解析时取自同一份文档。"""
     path = _with_temp_file(data)
     try:
@@ -134,9 +125,7 @@ def _recompose_sync(
         os.unlink(path)
 
 
-async def parse_and_finalize(
-    session: AsyncSession, template: ReportTemplate, *, threshold: float | None = None
-) -> ReportTemplate:
+async def parse_and_finalize(session: AsyncSession, template: ReportTemplate, *, threshold: float | None = None) -> ReportTemplate:
     """解析模板并落库；失败只标记该条记录，不影响同批其它模板。"""
     resolved_threshold = engine.DEFAULT_THRESHOLD if threshold is None else threshold
     template.status = "parsing"
@@ -144,11 +133,9 @@ async def parse_and_finalize(
 
     try:
         data = await objects.read_template(template.object_key)
-        mapping, candidates = await asyncio.to_thread(
-            _analyze_sync, data, f"{template.slug}_v{template.version}", resolved_threshold
-        )
+        mapping, candidates = await asyncio.to_thread(_analyze_sync, data, f"{template.slug}_v{template.version}", resolved_threshold)
     except Exception as exc:  # 单份模板的解析失败必须落成可见状态，不能静默
-        logger.warning("报表模板解析失败 template_id=%s: %s", template.id, exc)
+        logger.warning("报表模板解析失败 template_id={}: {}", template.id, exc)
         return await repo.mark_failed(session, template, str(exc))
 
     stats = _summarize(mapping, candidates)
@@ -184,14 +171,10 @@ async def apply_review(
         raise ReportReviewError("字段字典已升级，请删除该模板后重新上传注册")
 
     data = await objects.read_template(template.object_key)
-    mapping, candidates = await asyncio.to_thread(
-        _recompose_sync, data, template.mapping or {}, decisions, resolved_threshold
-    )
+    mapping, candidates = await asyncio.to_thread(_recompose_sync, data, template.mapping or {}, decisions, resolved_threshold)
     # 分批审核时不能丢掉上一轮已确认的结论，否则待审数会倒回去。
     reviewed = {item.get("idx") for item in (template.candidates or []) if item.get("reviewed")}
-    reviewed.update(
-        decision.get("idx") for decision in decisions if decision.get("idx") is not None
-    )
+    reviewed.update(decision.get("idx") for decision in decisions if decision.get("idx") is not None)
     for item in candidates:
         item["reviewed"] = item.get("idx") in reviewed
 

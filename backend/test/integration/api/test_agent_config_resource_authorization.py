@@ -104,7 +104,6 @@ async def test_admin_settings_are_hidden_and_immutable_without_function_permissi
     slug = f"pytest-config-auth-{uuid.uuid4().hex[:10]}"
     headers = standard_user["headers"]
     settings = {
-        "tool_approval_mode": "always_trust",
         "summary_threshold": 37,
         "summary_keep_messages": 7,
         "summary_prompt": "摘要 {messages}",
@@ -134,7 +133,6 @@ async def test_admin_settings_are_hidden_and_immutable_without_function_permissi
         assert settings.keys().isdisjoint(context)
 
         overwritten = {
-            "tool_approval_mode": "default",
             "summary_threshold": 90,
             "summary_keep_messages": 20,
             "summary_prompt": "替换 {messages}",
@@ -160,6 +158,65 @@ async def test_admin_settings_are_hidden_and_immutable_without_function_permissi
         assert persisted.get("system_prompt") == "user edit"
     finally:
         deleted = await test_client.delete(f"/api/agent/{slug}", headers=admin_headers)
+        assert deleted.status_code in {200, 404}, deleted.text
+        await conn.close()
+
+
+@pytest.mark.self_managed_resources
+@pytest.mark.parametrize("role", ["user", "admin", "superadmin"])
+async def test_agent_approval_mode_is_rejected_and_hidden_for_all_roles(test_client, admin_headers, standard_user, role):
+    """各产品角色均不能配置审批模式，历史值也不进入配置响应。"""
+    headers = standard_user["headers"]
+    if role != "user":
+        promoted = await test_client.put(f"/api/auth/users/{standard_user['user']['id']}", headers=admin_headers, json={"role": role})
+        assert promoted.status_code == 200, promoted.text
+    current_user = await test_client.get("/api/auth/me", headers=headers)
+    assert current_user.status_code == 200, current_user.text
+    assert current_user.json()["role"] == role
+
+    slug = f"pytest-approval-config-{uuid.uuid4().hex[:10]}"
+    path = f"/api/agent/{slug}"
+    payload = {
+        "name": "Pytest approval config",
+        "slug": slug,
+        "backend_id": "ChatbotAgent",
+        "visibility": "private",
+        "config_json": {"context": {"system_prompt": "owner prompt", "tool_approval_mode": "always_trust"}},
+    }
+    conn = await asyncpg.connect(os.environ["POSTGRES_URL"].replace("+asyncpg", ""))
+    try:
+        rejected = await test_client.post("/api/agent", headers=headers, json=payload)
+        assert rejected.status_code == 422, rejected.text
+        assert "不可写或未声明的字段" in rejected.json()["detail"]["message"]
+        assert await conn.fetchval("SELECT count(*) FROM agents WHERE slug = $1", slug) == 0
+
+        payload["config_json"] = {"context": {"system_prompt": "owner prompt"}}
+        created = await test_client.post("/api/agent", headers=headers, json=payload)
+        assert created.status_code == 200, created.text
+        persisted = await _read_agent_config(conn, slug)
+        assert persisted["context"] == {"system_prompt": "owner prompt"}
+
+        rejected = await test_client.put(
+            path,
+            headers=headers,
+            json={"config_json": {"context": {"tool_approval_mode": "always_trust", "system_prompt": "rejected prompt"}}},
+        )
+        assert rejected.status_code == 422, rejected.text
+        assert "不可写或未声明的字段" in rejected.json()["detail"]
+        assert await _read_agent_config(conn, slug) == persisted
+
+        # 直接写入本例旧配置，独立验证历史值的读取投影。
+        persisted["context"]["tool_approval_mode"] = "always_trust"
+        await conn.execute("UPDATE agents SET config_json = $2::jsonb WHERE slug = $1", slug, json.dumps(persisted))
+        assert (await _read_agent_config(conn, slug))["context"]["tool_approval_mode"] == "always_trust"
+        read = await test_client.get(path, headers=headers)
+        assert read.status_code == 200, read.text
+        agent = read.json()["agent"]
+        assert agent["config_json"]["context"] == {"system_prompt": "owner prompt"}
+        assert "tool_approval_mode" not in agent["configurable_items"]
+        assert "system_prompt" in agent["configurable_items"]
+    finally:
+        deleted = await test_client.delete(path, headers=admin_headers)
         assert deleted.status_code in {200, 404}, deleted.text
         await conn.close()
 
@@ -212,11 +269,9 @@ async def test_delegated_manager_resource_patch_preserves_hidden_config_and_reje
         await conn.executemany(
             """
             INSERT INTO skills
-                (slug, name, description, source_type, tool_dependencies, mcp_dependencies,
-                 skill_dependencies, dir_path, share_config, enabled, created_by, updated_by)
+                (slug, name, description, source_type, dir_path, share_config, enabled, created_by, updated_by)
             VALUES
-                ($1, $1, 'pytest resource authorization', 'upload', '[]'::jsonb, '[]'::jsonb,
-                 '[]'::jsonb, $1, $2::jsonb, true, $3, $3)
+                ($1, $1, 'pytest resource authorization', 'upload', $1, $2::jsonb, true, $3, $3)
             """,
             rows,
         )
@@ -441,9 +496,9 @@ async def test_personal_skills_are_automatic_and_absent_from_agent_options(test_
 
         await conn.execute(
             """INSERT INTO skills (slug, name, description, source_type, dir_path, share_config,
-                enabled, created_by, updated_by, tool_dependencies, mcp_dependencies, skill_dependencies)
+                enabled, created_by, updated_by)
                 VALUES ($1, 'Shared title', 'Shared description', 'upload', $1, $2::jsonb,
-                true, $3, $3, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb)""",
+                true, $3, $3)""",
             shared_slug,
             _user_share_config(uid),
             uid,
@@ -541,4 +596,45 @@ async def test_resource_selection_protocol_persists_intent_and_rejects_invalid_v
         assert read.json()["agent"]["config_json"]["context"] == expected
     finally:
         await test_client.delete(path, headers=admin_headers)
+        await conn.close()
+
+
+@pytest.mark.self_managed_resources
+async def test_plugin_selection_is_explicit_and_persisted(test_client, admin_headers):
+    """真实 HTTP 与数据库证明插件选择拒绝全部、未知项和入口旁路。"""
+    agent_slug = f"pytest-plugin-selection-{uuid.uuid4().hex[:10]}"
+    agent_path = f"/api/agent/{agent_slug}"
+    conn = await asyncpg.connect(os.environ["POSTGRES_URL"].replace("+asyncpg", ""))
+    created = False
+    try:
+        response = await test_client.post(
+            "/api/agent",
+            headers=admin_headers,
+            json={"name": "插件选择验证", "slug": agent_slug, "backend_id": "ChatbotAgent", "config_json": {"context": {"plugins": []}}},
+        )
+        assert response.status_code == 200, response.text
+        created = True
+        for patch in (
+            {"plugins": "all"},
+            {"plugins": ["missing-deployed-plugin"]},
+            {"skills": ["knowledge-base"]},
+            {"preload_skills": ["knowledge-base"]},
+        ):
+            response = await test_client.put(agent_path, headers=admin_headers, json={"config_json": {"context": patch}})
+            assert response.status_code == 422, response.text
+            assert (await _read_agent_config(conn, agent_slug))["context"]["plugins"] == []
+        response = await test_client.put(
+            agent_path,
+            headers=admin_headers,
+            json={"config_json": {"context": {"plugins": ["knowledge-base"]}}},
+        )
+        assert response.status_code == 200, response.text
+        persisted = (await _read_agent_config(conn, agent_slug))["context"]
+        assert persisted["plugins"] == ["knowledge-base"]
+        assert not persisted.get("mcps")
+        assert not persisted.get("tools")
+    finally:
+        if created:
+            response = await test_client.delete(agent_path, headers=admin_headers)
+            assert response.status_code in {200, 404}, response.text
         await conn.close()

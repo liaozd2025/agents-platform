@@ -8,7 +8,7 @@ from yuxi.migrations import main as schema_bootstrap
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("versions", [{"business": 8, "knowledge": 2}, {"business": 10, "knowledge": 3}])
+@pytest.mark.parametrize("versions", [{"business": 9, "knowledge": 2}, {"business": 12, "knowledge": 4}])
 async def test_legacy_schema_version_is_rejected_before_ddl(monkeypatch, versions):
     """旧版本标记必须阻止任何当前 Schema 建表。"""
     manager = object()

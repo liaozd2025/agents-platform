@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 import yuxi.modules.identity.services.login_limits as login_limiter
 from test.integration.api.helpers import delete_department_by_id, delete_user_by_id
 from yuxi.infrastructure.postgres.manager import pg_manager
+from yuxi.infrastructure.postgres.schema import require_current_schema
 from yuxi.infrastructure.redis import close_async_redis_client, create_async_redis_client, get_async_redis_client
 from yuxi.modules.identity.models import (
     ROOT_DEPARTMENT_ID,
@@ -40,7 +41,7 @@ async def user_management_test_users(test_client):
 
     pg_manager.initialize()
     await pg_manager.async_engine.dispose()
-    await pg_manager.require_current_schema()
+    await require_current_schema(pg_manager)
 
     suffix = uuid.uuid4().hex[:10]
     password = f"Pw!{uuid.uuid4().hex}"
@@ -288,6 +289,21 @@ async def _create_user(
     return response.json()
 
 
+async def _listed_user_ids(test_client, headers):
+    """读取所有可见页，在已有大量用户的库中也检查完整的授权范围。"""
+    ids = set()
+    skip = 0
+    while True:
+        response = await test_client.get("/api/auth/users", params={"skip": skip, "limit": 100}, headers=headers)
+        assert response.status_code == 200, response.text
+        page = response.json()
+        ids.update(item["id"] for item in page)
+        skip += len(page)
+        if skip >= int(response.headers["X-Total-Count"]):
+            return ids
+        assert page, "分页提前结束"
+
+
 async def _cleanup_user(test_client, headers, user_id: int) -> None:
     response = await test_client.delete(f"/api/auth/users/{user_id}", headers=headers)
     assert response.status_code in {200, 404}, response.text
@@ -501,9 +517,7 @@ async def test_admin_can_create_and_delete_user(test_client, admin_headers):
     assert delete_payload["success"] is True
     assert delete_payload["message"] == "用户已删除"
 
-    list_response = await test_client.get("/api/auth/users?limit=1000", headers=admin_headers)
-    assert list_response.status_code == 200, list_response.text
-    assert created_user["id"] not in {user["id"] for user in list_response.json()}
+    assert created_user["id"] not in await _listed_user_ids(test_client, admin_headers)
 
 
 async def test_admin_can_create_user_with_explicit_default_role(test_client, admin_headers):
@@ -514,7 +528,7 @@ async def test_admin_can_create_user_with_explicit_default_role(test_client, adm
     user_role = next(item for item in overview_response.json()["roles"] if item["code"] == "user")
     suffix = uuid.uuid4().hex[:8]
     payload = {
-        "username": f"explicit_user_{suffix}",
+        "username": f"explicit_{suffix}",
         "password": "routerTest123!",
         "role_assignments": [{"role_id": user_role["id"], "scope_mode": "inherit"}],
     }
@@ -538,7 +552,6 @@ async def test_admin_user_page_filters_before_pagination_and_excludes_deleted(te
                 json={
                     "username": f"paged_{suffix}_{index}",
                     "password": "routerTest123!",
-                    "role": "user",
                 },
                 headers=admin_headers,
             )
@@ -570,7 +583,8 @@ async def test_user_list_returns_display_name(test_client, user_management_test_
 
     # 当前集成库可能已有大量迁移用户，避免默认分页遗漏本用例新建的账号。
     response = await test_client.get(
-        "/api/auth/users?limit=10000",
+        "/api/auth/users",
+        params={"keyword": user_management_test_users["admin_username"]},
         headers=user_management_test_users["admin_headers"],
     )
 
@@ -698,7 +712,7 @@ async def test_user_management_follows_authorized_organization_subtree(test_clie
         assert user_b["id"] not in listed_user_ids
 
         subtree_response = await test_client.get(
-            f"/api/auth/users?department_id={department_a['id']}&limit=1000",
+            f"/api/auth/users?department_id={department_a['id']}&limit=100",
             headers=dept_a["admin_headers"],
         )
         assert subtree_response.status_code == 200, subtree_response.text
@@ -707,7 +721,7 @@ async def test_user_management_follows_authorized_organization_subtree(test_clie
         assert user_b["id"] not in subtree_ids
 
         direct_response = await test_client.get(
-            f"/api/auth/users?department_id={department_a['id']}&direct=true&limit=1000",
+            f"/api/auth/users?department_id={department_a['id']}&direct=true&limit=100",
             headers=dept_a["admin_headers"],
         )
         assert direct_response.status_code == 200, direct_response.text
@@ -747,7 +761,7 @@ async def test_user_management_follows_authorized_organization_subtree(test_clie
         )
         assert out_of_scope_options.status_code == 404, out_of_scope_options.text
 
-        custom_list = await test_client.get("/api/auth/users?limit=1000", headers=custom_reader["headers"])
+        custom_list = await test_client.get("/api/auth/users?limit=100", headers=custom_reader["headers"])
         assert custom_list.status_code == 200, custom_list.text
         custom_user_ids = {user["id"] for user in custom_list.json()}
         assert {user_a["id"], child_user["id"], custom_reader["user_id"]}.issubset(custom_user_ids)
@@ -793,11 +807,8 @@ async def test_user_management_follows_authorized_organization_subtree(test_clie
         assert refreshed_tree.status_code == 200, refreshed_tree.text
         assert new_child["id"] in {department["id"] for department in refreshed_tree.json()}
 
-        # 集成库可能已同步大量旧 OA 用户；此处验证的是超级管理员的可见范围，
-        # 因此显式扩大页大小，避免默认分页或历史数据量截断本用例创建的用户。
-        superadmin_list_response = await test_client.get("/api/auth/users?limit=10000", headers=admin_headers)
-        assert superadmin_list_response.status_code == 200, superadmin_list_response.text
-        superadmin_user_ids = {user["id"] for user in superadmin_list_response.json()}
+        # 遍历全部可见页，避免既有 OA 用户把测试用户挤出首页。
+        superadmin_user_ids = await _listed_user_ids(test_client, admin_headers)
         assert user_a["id"] in superadmin_user_ids
         assert child_user["id"] in superadmin_user_ids
         assert user_b["id"] in superadmin_user_ids
@@ -1172,9 +1183,11 @@ async def test_admin_user_page_accepts_multi_select_role_and_department_filters(
 
     created_users = []
     department_ids: list[int] = []
+    admin_ids: list[int] = []
     try:
         dept_a = await _create_department_with_admin(test_client, admin_headers, "m1")
         dept_b = await _create_department_with_admin(test_client, admin_headers, "m2")
+        admin_ids = [dept_a["admin_id"], dept_b["admin_id"]]
         department_ids = [dept_a["department"]["id"], dept_b["department"]["id"]]
 
         for label in ("u1", "u2"):
@@ -1183,7 +1196,6 @@ async def test_admin_user_page_accepts_multi_select_role_and_department_filters(
                 json={
                     "username": f"mu_{uuid.uuid4().hex[:8]}_{label}",
                     "password": "routerTest123!",
-                    "role": "user",
                     "department_id": dept_b["department"]["id"],
                 },
                 headers=admin_headers,
@@ -1220,7 +1232,7 @@ async def test_admin_user_page_accepts_multi_select_role_and_department_filters(
         assert dept_a["admin_id"] in single_role_ids
         assert {created_users[0]["id"], created_users[1]["id"]}.isdisjoint(single_role_ids)
 
-        # 部门管理员视角：多选角色生效，但可见部门始终限定本部门。
+        # 显式指定兄弟部门时，整次查询必须拒绝。
         dept_view_response = await test_client.get(
             "/api/auth/users/page",
             params={
@@ -1230,12 +1242,13 @@ async def test_admin_user_page_accepts_multi_select_role_and_department_filters(
             },
             headers=dept_a["admin_headers"],
         )
-        assert dept_view_response.status_code == 200, dept_view_response.text
-        dept_view = dept_view_response.json()
-        assert {item["id"] for item in dept_view["items"]} == {dept_a["admin_id"]}
+        assert dept_view_response.status_code == 404, dept_view_response.text
+        assert str(created_users[0]["uid"]) not in dept_view_response.text
     finally:
         for user in created_users:
             await test_client.delete(f"/api/auth/users/{user['id']}", headers=admin_headers)
+        for admin_id in admin_ids:
+            await delete_user_by_id(test_client, admin_headers, admin_id)
         for department_id in department_ids:
             await delete_department_by_id(test_client, admin_headers, department_id)
 
@@ -1268,12 +1281,11 @@ async def test_department_admin_is_limited_to_own_department_users(test_client, 
             json={
                 "username": f"ux_{uuid.uuid4().hex[:8]}",
                 "password": "routerTest123!",
-                "role": "user",
                 "department_id": department_b["id"],
             },
             headers=dept_a["admin_headers"],
         )
-        assert forbidden_create.status_code == 403, forbidden_create.text
+        assert forbidden_create.status_code == 404, forbidden_create.text
 
         list_response = await test_client.get("/api/auth/users", headers=dept_a["admin_headers"])
         assert list_response.status_code == 200, list_response.text
@@ -1288,27 +1300,24 @@ async def test_department_admin_is_limited_to_own_department_users(test_client, 
             params={"department_id": department_b["id"], "limit": 100},
             headers=dept_a["admin_headers"],
         )
-        assert page_response.status_code == 200, page_response.text
-        paged_users = page_response.json()["items"]
-        paged_user_ids = {user["id"] for user in paged_users}
-        assert user_a["id"] in paged_user_ids
-        assert user_b["id"] not in paged_user_ids
-        assert all(user["department_id"] == department_a["id"] for user in paged_users)
+        assert page_response.status_code == 404, page_response.text
 
         options_response = await test_client.get("/api/auth/users/access-options", headers=dept_a["admin_headers"])
         assert options_response.status_code == 200, options_response.text
         access_options = options_response.json()
         option_uids = {user["uid"] for user in access_options}
         assert user_a["uid"] in option_uids
-        assert user_b["uid"] in option_uids
-        assert all(
-            set(user) == {"uid", "username", "display_name", "role", "department_id", "department_name"}
-            for user in access_options
-        )
+        assert user_b["uid"] not in option_uids
+        assert all(set(user) == {"uid", "username", "display_name", "department_id", "department_name"} for user in access_options)
 
-        superadmin_list_response = await test_client.get("/api/auth/users?limit=1000", headers=admin_headers)
-        assert superadmin_list_response.status_code == 200, superadmin_list_response.text
-        superadmin_user_ids = {user["id"] for user in superadmin_list_response.json()}
+        backfill = await test_client.get(
+            "/api/auth/users/access-options",
+            params={"limit": 0, "include_uids": f"{user_a['uid']},{user_b['uid']}"},
+            headers=dept_a["admin_headers"],
+        )
+        assert backfill.status_code == 200, backfill.text
+        assert [row["uid"] for row in backfill.json()] == [user_a["uid"]]
+        superadmin_user_ids = await _listed_user_ids(test_client, admin_headers)
         assert user_a["id"] in superadmin_user_ids
         assert user_b["id"] in superadmin_user_ids
 
@@ -1316,21 +1325,29 @@ async def test_department_admin_is_limited_to_own_department_users(test_client, 
         assert own_read.status_code == 200, own_read.text
 
         cross_read = await test_client.get(f"/api/auth/users/{user_b['id']}", headers=dept_a["admin_headers"])
-        assert cross_read.status_code == 403, cross_read.text
+        assert cross_read.status_code == 404, cross_read.text
 
         cross_update = await test_client.put(
             f"/api/auth/users/{user_b['id']}",
             json={"username": f"ub_{uuid.uuid4().hex[:8]}"},
             headers=dept_a["admin_headers"],
         )
-        assert cross_update.status_code == 403, cross_update.text
+        assert cross_update.status_code == 404, cross_update.text
 
-        role_escalation = await test_client.put(f"/api/auth/users/{user_a['id']}", json={"role": "admin"}, headers=dept_a["admin_headers"])
+        overview = await test_client.get("/api/roles/overview", headers=admin_headers)
+        assert overview.status_code == 200
+        super_role = next(role for role in overview.json()["roles"] if role["code"] == "superadmin")
+        role_escalation = await test_client.put(
+            f"/api/auth/users/{user_a['id']}",
+            json={"role_assignments": [{"role_id": super_role["id"], "scope_mode": "inherit"}]},
+            headers=dept_a["admin_headers"],
+        )
         assert role_escalation.status_code == 403, role_escalation.text
-        assert role_escalation.json()["detail"] == "只有系统管理员可以提升角色"
+        read_back = await test_client.get(f"/api/auth/users/{user_a['id']}", headers=admin_headers)
+        assert [role["code"] for role in read_back.json()["roles"]] == ["user"]
 
         cross_delete = await test_client.delete(f"/api/auth/users/{user_b['id']}", headers=dept_a["admin_headers"])
-        assert cross_delete.status_code == 403, cross_delete.text
+        assert cross_delete.status_code == 404, cross_delete.text
 
         own_delete = await test_client.delete(f"/api/auth/users/{user_a['id']}", headers=dept_a["admin_headers"])
         assert own_delete.status_code == 200, own_delete.text
@@ -1342,3 +1359,91 @@ async def test_department_admin_is_limited_to_own_department_users(test_client, 
             await delete_user_by_id(test_client, admin_headers, admin_id)
         for department_id in department_ids:
             await delete_department_by_id(test_client, admin_headers, department_id)
+
+
+async def test_user_access_options_search_and_selected_backfill(test_client, admin_headers):
+    """access-options 支持服务端搜索，并用 include_uids 回填已选用户（修大表上限搜不到）。"""
+    token = uuid.uuid4().hex[:8]
+    created = []
+    try:
+        for label in ("alpha", "beta"):
+            response = await test_client.post(
+                "/api/auth/users",
+                json={"username": f"opt_{token}_{label}", "password": "routerTest123!"},
+                headers=admin_headers,
+            )
+            assert response.status_code == 200, response.text
+            created.append(response.json())
+        alpha, beta = created
+
+        # 命中 token 的用户都返回
+        both = await test_client.get("/api/auth/users/access-options", params={"search": token}, headers=admin_headers)
+        assert both.status_code == 200, both.text
+        both_uids = {user["uid"] for user in both.json()}
+        assert {alpha["uid"], beta["uid"]} <= both_uids
+
+        # 搜索收窄到单个用户
+        narrowed = await test_client.get("/api/auth/users/access-options", params={"search": f"opt_{token}_alpha"}, headers=admin_headers)
+        narrowed_uids = {user["uid"] for user in narrowed.json()}
+        assert alpha["uid"] in narrowed_uids
+        assert beta["uid"] not in narrowed_uids
+
+        # 不匹配搜索词但被 include_uids 指定 → 仍随结果返回，避免翻页后选中项丢失
+        backfill = await test_client.get(
+            "/api/auth/users/access-options",
+            params={"search": "opt_nonexistent_zzz", "include_uids": f" {beta['uid']} , ,opt_ghost_zzz "},
+            headers=admin_headers,
+        )
+        assert backfill.status_code == 200, backfill.text
+        backfill_uids = {user["uid"] for user in backfill.json()}
+        assert beta["uid"] in backfill_uids
+        assert alpha["uid"] not in backfill_uids
+
+        # 无搜索词首屏：已选用户落在前 limit 条之外也要被补回（limit=1 模拟万级用户首页）
+        first_page = await test_client.get(
+            "/api/auth/users/access-options",
+            params={"limit": 1, "include_uids": beta["uid"]},
+            headers=admin_headers,
+        )
+        assert first_page.status_code == 200, first_page.text
+        first_page_uids = {user["uid"] for user in first_page.json()}
+        assert beta["uid"] in first_page_uids
+        # 首屏基础分页仍只有 1 条 + 回填至多 1 条，不放大成全量
+        assert len(first_page_uids) <= 2
+
+        # 只解析历史授权，不填候选页；角色只过滤新候选，不隐藏已降级的授权对象。
+        selected_only = await test_client.get(
+            "/api/auth/users/access-options",
+            params={"limit": 0, "include_uids": f"{beta['uid']},opt_ghost_zzz", "roles": "admin,superadmin"},
+            headers=admin_headers,
+        )
+        assert selected_only.status_code == 200, selected_only.text
+        assert [user["uid"] for user in selected_only.json()] == [beta["uid"]]
+
+        # roles 白名单在服务端先筛选：无搜索词首屏也只返回管理员，非管理员绝不出现
+        overview = await test_client.get("/api/roles/overview", headers=admin_headers)
+        assert overview.status_code == 200
+        admin_id = next(item["id"] for item in overview.json()["roles"] if item["code"] == "admin")
+        admin_user = await test_client.post(
+            "/api/auth/users",
+            json={
+                "username": f"opt_{token}_root",
+                "password": "routerTest123!",
+                "role_assignments": [{"role_id": admin_id, "scope_mode": "inherit"}],
+            },
+            headers=admin_headers,
+        )
+        assert admin_user.status_code == 200, admin_user.text
+        created.append(admin_user.json())
+        admins_only = await test_client.get("/api/auth/users/access-options", params={"roles": "admin,superadmin"}, headers=admin_headers)
+        assert admins_only.status_code == 200, admins_only.text
+        admin_uids = {user["uid"] for user in admins_only.json()}
+        assert admin_user.json()["uid"] in admin_uids
+        assert alpha["uid"] not in admin_uids and beta["uid"] not in admin_uids
+
+        bad_roles = await test_client.get("/api/auth/users/access-options", params={"roles": "ghost"}, headers=admin_headers)
+        assert bad_roles.status_code == 200, bad_roles.text
+        assert bad_roles.json() == []
+    finally:
+        for user in created:
+            await test_client.delete(f"/api/auth/users/{user['id']}", headers=admin_headers)

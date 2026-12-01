@@ -19,9 +19,9 @@
 
 ## 1. 准备生产配置
 
-先按[下载代码](../intro/quick-start.md#_1-下载代码)获取 `v0.8.0.beta6` 测试版本源码，后续命令均在仓库根目录执行。该版本用于独立环境试用。
+稳定版首次部署按[下载代码](../intro/quick-start.md#_1-下载代码)获取 `v0.8.0`。试用 0.8.1 候选时使用相应候选源码和同版本镜像。已有正式版部署先阅读[数据库与文件目录](#_3-数据库与文件目录)。后续命令在仓库根目录执行。
 
-Linux/macOS 可以使用初始化脚本准备 `.env.prod`。默认使用 Container；先构建固定的沙盒镜像，再通过安全环境注入模型 Key。首次部署使用空状态目录和独立项目名：
+Linux/macOS 可以使用初始化脚本准备 `.env.prod`。默认使用 Container；先构建固定的沙盒镜像，再通过安全环境注入模型 Key。首次部署使用空状态目录和独立项目名。示例使用稳定版镜像标签，试用候选时将沙盒镜像标签设为对应版本。
 
 ```bash
 export YUXI_ENV_FILE=.env.prod
@@ -31,13 +31,13 @@ export YUXI_STATE_DIR=./.yuxi/production/state
 export YUXI_INSTANCE_ID=Production
 export SILICONFLOW_API_KEY='<siliconflow-api-key>'
 export SANDBOX_BACKEND=container
-export SANDBOX_CONTAINER_IMAGE=yuxi-sandbox:0.8.0.beta6
+export SANDBOX_CONTAINER_IMAGE=yuxi-sandbox:0.8.0
 docker build -f docker/sandbox.Dockerfile -t "$SANDBOX_CONTAINER_IMAGE" .
 export SANDBOX_CONTAINER_IMAGE_DIGEST="$(docker image inspect "$SANDBOX_CONTAINER_IMAGE" --format '{{.Id}}')"
 YUXI_INIT_NON_INTERACTIVE=1 ./scripts/init.sh
 ```
 
-初始化脚本当前无条件要求 `SILICONFLOW_API_KEY`；即使生产使用其他供应商，也需提供该变量完成初始化，其他供应商在启动后于「智能体 → 模型供应商」接入。
+初始化脚本当前无条件要求 `SILICONFLOW_API_KEY`；即使生产使用其他供应商，也需提供该变量完成初始化，其他供应商在启动后于「系统管理 → 模型供应商」接入。
 
 Container 共享宿主内核，适用于单租户可信代码；生产必须固定镜像 digest。需要强隔离时显式设置 `SANDBOX_BACKEND=cube`，按[沙盒配置与运维](./sandbox-operations.md#原生执行节点)准备节点、模板和共享挂载，并配置 `CUBE_*` 连接与路径；Cube 启动命令去掉 `--profile container`。Docker 项目名只接受小写字母、数字、连字符和下划线，因此显示名称 `Production` 对应项目名 `production`。
 
@@ -107,7 +107,7 @@ Compose 自动创建缺失的挂载目录，`storage-init` 在无网络、无平
 | `yuxi/threads`、`yuxi/skill-sources`、`yuxi/skill-projections` | `1000:1000` | `0700` |
 | `milvus/milvus`、`milvus/logs` | `999:999` | `0755` |
 
-以上路径均相对 `YUXI_STATE_DIR`。初始化可重复运行，仅调整五个目录本身；已有内部文件和目录的内容、数字属主与模式保持原值。恢复备份时保留原数字属主，历史内部权限错误由部署者离线处理。PostgreSQL、Redis、MinIO、Neo4j 继续遵循各自镜像的存储初始化契约。
+以上路径均相对 `YUXI_STATE_DIR`。候选 `v0.8.1.beta2` 还以 `1000:1000` 和 `0700` 初始化 `yuxi/threads/.workspace-usage` 及其 `locks` 子目录。初始化可重复运行，仅调整列出的目录本身。恢复备份时保留原数字属主，历史内部权限错误由部署者离线处理。PostgreSQL、Redis、MinIO、Neo4j 继续遵循各自镜像的存储初始化契约。
 
 API、Web 与 MinIO 的项目文件在构建时明确权限：源码和配置归 root 持有，普通文件可读、目录可进入、入口脚本可执行；API 与 worker 仍以 `1000:1000` 运行，仅在专用数据与运行目录写入。构建输入的 `600/700` 模式不会使镜像内的项目文件失去可读性。开发 Compose 的源码 bind mount 使用宿主文件实际权限，宿主 checkout 仍须允许容器用户读取与遍历；镜像权限不会覆盖挂载内容。实现与回归入口见[权限决策](../develop-guides/decisions/implemented/2026-10-17-container-storage-permissions.md)。
 
@@ -117,7 +117,7 @@ API、Web 与 MinIO 的项目文件在构建时明确权限：源码和配置归
 docker compose --env-file .env.prod -f docker-compose.prod.yml --profile container --profile all up -d --build
 ```
 
-`app-init` 以 UID/GID 1000 运行，等待 PostgreSQL 健康与 `storage-init` 成功后，在数据库锁内完成 Schema 和共享内容初始化。它为确认空库建立企业 fork 的 business 版本 11 与 knowledge 版本 4 基线，包含当前表、索引、约束和 LangGraph checkpoint 表；当前版本跳过建表，其他版本不匹配会明确失败。随后同步系统配置定义、内置模型供应商、Agent、MCP 和 Skill 来源文件，API 与 worker 等待全部步骤成功。应用启动不自动迁移历史数据。[企业集成提案](../develop-guides/decisions/proposed/2026-11-02-fork-upstream-080-migration.md)记录结构承接边界；版本号不能代替表、索引、约束及身份关系的完整性验证。
+`app-init` 以 UID/GID 1000 运行，等待 PostgreSQL 健康与 `storage-init` 成功后，在数据库锁内初始化空库。当前开发版本的基线为 business 9 / knowledge 2，包含应用表、索引、约束和 LangGraph checkpoint 表；正式 `v0.8.0` 的基线为 business 2 / knowledge 2。已有库与镜像版本匹配时跳过建表，版本不匹配时初始化失败。随后同步系统配置定义、内置模型供应商、Agent、MCP 和 Skill 来源文件，API 与 worker 等待全部步骤成功。已有数据按[数据库与文件目录](#_3-数据库与文件目录)的规程离线升级。历史编号重置的背景见[版本 1 基线决定](../develop-guides/decisions/implemented/2026-10-19-schema-baseline-one.md)。
 
 ### 可选关闭知识库
 
@@ -159,15 +159,120 @@ API 和 worker 在各自进程内继续校验密钥及 Schema，创建连接、�
 
 ## 3. 数据库与文件目录
 
-新部署使用空 PostgreSQL 数据库和独立的 Yuxi 文件目录。目标结构版本为 business 11、knowledge 4；应用代码版本仍为 `0.8.0.beta6`，不能用应用版本号推断数据库兼容性。初始化器拒绝其他版本和包含未版本化 Yuxi 表的数据库，不执行自动清库。
+升级到 `v0.8.1.beta2` 时，原地升级起点为已完成应用初始化的正式 `v0.8.0` 或候选 `v0.8.1.beta1`。维护前核对旧部署的发行标签，并在其 PostgreSQL 执行：
 
-既有 fork business 10 / knowledge 3 到目标结构的转换尚未实现和验证。不要将现有数据卷接入此版本，不要手工修改版本表，也不要把旧 knowledge v1→v2 的目录转换命令作为企业升级入口。组织角色、OA 身份绑定、Input/Turn/Run、知识共享和历史 PI 结果必须在独立数据副本上逐项转换并回读；代码合并不表示数据升级完成。
+```sql
+SELECT domain, version FROM yuxi_schema_migrations ORDER BY domain;
+```
 
-升级准备应先停止业务写入并保留 PostgreSQL、MinIO、Milvus/etcd、Neo4j、Workspace 和 Skills 的同一时点备份，单独保存部署配置。正式升级入口、可重跑性和成套恢复演练完成前，既有部署继续使用原代码与原数据。详细范围见[企业集成提案](../develop-guides/decisions/proposed/2026-11-02-fork-upstream-080-migration.md)。
+正式 `v0.8.0` 的数据库版本为 business 2 / knowledge 2，已初始化的 `v0.8.1.beta1` 为 business 5 / knowledge 2。两者均先排空任务、停止写入，执行[冷备规程](#停机备份与恢复演练)的第 1 至 3 步。备份完成后保持 Web、API 和 worker 停机，单独启动原 PostgreSQL 并等待健康。使用 Compose 内置数据库的示例如下，命令均沿用该实例的环境文件、项目名、profile 和叠加配置。
+
+```bash
+docker compose --env-file .env.prod -f docker-compose.prod.yml --profile container up -d --wait postgres
+```
+
+从 business 2 升级时，使用目标版本的 API 镜像、原工作区和 Skill 挂载，按[插件与配置迁移](../agents/skills-management.md#从运行依赖升级)导出、审阅、应用。回读应得到 business 5 / knowledge 2。迁移至 business 5 后，或从已初始化的 `v0.8.1.beta1` 升级时，直接使用目标 API 镜像执行[会话状态迁移](#会话状态迁移)。
+
+空库直接运行目标版本的 `app-init`。其他过渡版本或历史库应从匹配的代码和成套备份单独处理。回退需恢复旧代码、数据库和同一停写时点的文件。
 
 应用不写入身份操作日志，初始 Schema 不创建 `operation_logs` 表。
 
 默认执行环境由 Container runner 提供，Run 结束后清理容器并保留工作文件。选择 Cube 时，节点准备与 Workspace、Skills 共享目录要求见[沙盒配置与运维](./sandbox-operations.md)。
+
+### 会话状态迁移
+
+对 business 5 / knowledge 2 的库，在消费者停机时用目标 API 镜像补齐会话状态投影列。
+
+```bash
+docker compose --env-file .env.prod -f docker-compose.prod.yml --profile container run --rm --no-deps \
+  api uv run --no-sync --no-dev python -m yuxi.migrations.agent_state_view
+```
+
+回读域版本为 business 6 / knowledge 2 后，继续执行[个人空间最近文件迁移](#个人空间最近文件迁移)。
+
+### 个人空间最近文件迁移
+
+对 business 6 / knowledge 2 的库，在同一停写窗口执行以下命令。迁移创建个人文件打开记录表，用户首次打开文件后开始积累历史。
+
+```bash
+docker compose --env-file .env.prod -f docker-compose.prod.yml --profile container run --rm --no-deps \
+  api uv run --no-sync --no-dev python -m yuxi.migrations.workspace_recent_files
+```
+
+回读域版本为 business 7 / knowledge 2 后，继续执行[个人空间用量迁移](#个人空间用量迁移)。
+
+### 个人空间用量迁移
+
+对 business 7 / knowledge 2 的库，在消费者停机时创建用量快照表。已有最近文件记录和工作目录保留，worker 为有待处理标记的用户首次成功计量时写入快照。
+
+```bash
+docker compose --env-file .env.prod -f docker-compose.prod.yml --profile container run --rm --no-deps \
+  api uv run --no-sync --no-dev python -m yuxi.migrations.workspace_usage
+```
+
+回读域版本应为 business 8 / knowledge 2。保持 API 与 worker 停机，继续执行[定时任务迁移](#定时任务迁移)。
+
+个人空间默认软配额为 10 GiB，可在 API 与 worker 的部署环境中统一设置正整数 `WORKSPACE_QUOTA_BYTES`。非法额度会阻止 API 和 worker 启动。worker 每五分钟统计有待处理变更的个人空间，按宿主目录的已分配块更新用量。用户写入工作区和沙盒创建、唤醒都触发登记。活跃沙盒持续统计，Cube VM 休眠或容器回收后，下一次成功统计结束本轮观察。达到额度后暂停新的文件上传和用户任务启动。一次获准的上传或运行中的任务都可能使实际用量超过额度。清理后，下一次成功统计低于额度即可恢复。
+
+已有用量快照保留，休眠用户首次在应用内写入或唤醒沙盒后刷新。直接从宿主增删文件的运维操作也可通过这些应用内入口触发重新计量。
+
+在个人空间侧栏点击或悬停用量说明图标，可查看最近一次统计是否失败。当前用户的 `GET /api/workspace/usage` 同时返回 `measurement_failed`、成功计量的 `used_bytes` 与 `measured_at`。worker 继续采用上次成功的用量判定准入，首次成功前允许写入。目录统计使用 worker 镜像的 GNU `du` 与容器的 `/proc`。持续失败时检查这两个依赖、用户目录的读取权限、挂载和超时日志。修复后在下一次巡检确认失败标志清除、统计时间已更新。
+
+### 定时任务迁移
+
+business 8 / knowledge 2 的实例先备份数据库并停止 API 与 worker，再用目标镜像执行一次迁移。
+
+```bash
+docker compose --env-file .env.prod -f docker-compose.prod.yml --profile container run --rm --no-deps \
+  api uv run --no-sync --no-dev python -m yuxi.migrations.scheduled_task_targets
+```
+
+回读版本应为 business 9 / knowledge 2。已有周期任务继续每次新建会话，保留启停状态、下一次时间和运行历史。迁移按原接收回执修正已提交但仍在派发或被标记为取消、失败的记录，并清除未提交记录的占位 Input ID。已有触发的未知派发失败次数从零开始。
+
+回读目标版本后，让现有 Cube VM 休眠或结束旧版本容器。重建或拉取新版 `storage-init` 镜像并重新执行服务，再部署新版 API、worker 和 runner。
+
+Container 部署在恢复服务前按[远程 Skill 获取](./container-sandbox.md#远程-skill-获取)核对沙盒镜像及其 digest。再执行[共享内容更新](#共享内容更新与失败重试)，检查 readiness、已有会话和知识访问。
+
+### 检查 PostgreSQL 会话时区
+
+Compose 自带的 PostgreSQL 默认使用 UTC，包括数据库日志。用新 Compose 配置启动 PostgreSQL 容器后，即使保留原数据卷，没有显式时区覆盖的新连接也会继承 UTC。不需要对每个旧库执行 `ALTER DATABASE`，也不需要迁移已存的时间戳。若 `POSTGRES_URL` 指向外部 PostgreSQL，Compose 不会改变外部实例的默认设置。
+
+使用应用实际连接的角色、数据库和连接参数检查会话时区。下面的命令在生产 Compose 的 API 容器中使用现有 `POSTGRES_URL`，不打印连接串，也不修改数据库。若某个使用方在连接后另设时区，也要在其实际会话中执行 `SHOW TimeZone`。
+
+```bash
+docker compose --env-file .env.prod -f docker-compose.prod.yml --profile container \
+  exec -T api uv run --no-sync --no-dev python - <<'PYTHON'
+import asyncio
+import os
+
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import create_async_engine
+
+
+async def main():
+    engine = create_async_engine(os.environ["POSTGRES_URL"])
+    try:
+        async with engine.connect() as connection:
+            role, database, source = (await connection.execute(text(
+                "SELECT session_user, current_database(), source "
+                "FROM pg_settings WHERE name = 'TimeZone'"
+            ))).one()
+            timezone = (await connection.execute(text("SHOW TimeZone"))).scalar_one()
+            print(f"role={role}, database={database}, timezone={timezone}, source={source}")
+    finally:
+        await engine.dispose()
+
+
+asyncio.run(main())
+PYTHON
+```
+
+若时区是 `UTC`，无需操作。否则按 `source` 查原因：
+
+- `database`、`user` 或 `database user`：在 [`pg_db_role_setting`](https://www.postgresql.org/docs/16/catalog-pg-db-role-setting.html) 中核对数据库、角色或两者组合。确认影响范围后，只移除对应的设置（`ALTER DATABASE … RESET TimeZone`、`ALTER ROLE … RESET TimeZone` 或 `ALTER ROLE … IN DATABASE … RESET TimeZone`）。不要批量修改其他数据库或角色。
+- `client` 或 `session`：检查对应连接参数或连接后的 `SET TimeZone`，不要改数据库默认值。若未发现覆盖，检查 PostgreSQL 实例默认时区。
+
+修正后让相关连接池重新建连，再验证 `SHOW TimeZone`。这些步骤不修复过去写错的时间；如有此类数据，需单独核查。
 
 ## 4. 验证部署
 
@@ -296,7 +401,7 @@ sudo tar --numeric-owner --acls --xattrs -xpf "$BACKUP_DIR/state.tar" -C "$RESTO
 
 ### 轮换历史默认凭据
 
-更换 `.env.prod` 中的 PostgreSQL、Neo4j 或 MinIO 凭据，不会自动修改已经写入数据卷的服务凭据。请先使用对应服务的官方管理流程修改数据卷内的凭据，再更新 `.env.prod`，重新创建相关服务，并用旧凭据验证登录已被拒绝。不要把真实密码写进命令历史、日志或文档。
+轮换前先排空任务并停止 API、worker。PostgreSQL 和 Neo4j 的账号密码已持久化，请先使用对应服务的管理流程修改，再更新 `.env.prod`。密码通过安全渠道输入，避免进入命令历史、日志或文档。
 
 PostgreSQL 可以在数据库容器内使用交互式命令修改，避免新密码出现在 shell 历史和进程参数中：
 
@@ -305,14 +410,14 @@ docker compose --env-file .env.prod -f docker-compose.prod.yml --profile contain
   exec postgres psql -U postgres -d yuxi -c '\password postgres'
 ```
 
-Neo4j 使用 `cypher-shell` 的当前用户密码修改流程；MinIO 使用 `mc admin` 或部署采用的密钥管理流程。完成轮换后，把新值写入 `.env.prod`，再重建依赖这些凭据的服务：
+Neo4j 使用 `cypher-shell` 的当前用户密码修改流程。MinIO 从 Compose 注入的 `MINIO_ACCESS_KEY`、`MINIO_SECRET_KEY` 读取根凭据。轮换时停止 Milvus，把新值写入 `.env.prod`，再重建 MinIO、Milvus、API 和 worker。下面的命令适用于三类凭据同时轮换。[MinIO 根凭据配置](https://github.com/minio/minio/blob/RELEASE.2024-12-18T13-15-44Z/docs/config/README.md#credentials)
 
 ```bash
 docker compose --env-file .env.prod -f docker-compose.prod.yml --profile container \
-  up -d --force-recreate postgres graph minio api worker
+  up -d --force-recreate postgres graph minio milvus api worker
 ```
 
-最后分别用新凭据和旧凭据执行一次受控登录验证；API/worker 的 `API_KEY_DERIVATION_SECRET` 也必须保持为持久、独立且至少 32 个字符的值。
+最后验证新凭据可用、旧凭据被拒绝。MinIO 可从装有 `mc` 的运维客户端认证并回读既有对象。再通过应用下载既有知识原件、检索已有知识库，分别检查 API 的对象读取和 Milvus 的检索。API/worker 的 `API_KEY_DERIVATION_SECRET` 保持为持久、独立且至少 32 个字符的值。
 
 ### 常用检查顺序
 
@@ -346,7 +451,7 @@ Yuxi 本体使用 MIT License。Compose 依赖以独立进程运行，Yuxi 通�
 | Redis | `redis:7.4.10-alpine` | RSALv2 / SSPLv1（均非 OSI 许可证） |
 | MinerU（可选） | 本地构建：`<项目名>-mineru:4.1.3`，vLLM 基础镜像 `v0.21.0` | 以 `docker/mineru.Dockerfile` 与上游许可证为准 |
 
-MinIO 的镜像由本仓库构建：MinIO 在 Docker Hub 与 quay.io 上的镜像已不再公开分发（同一 registry 上其他镜像仍可匿名拉取），`dl.min.io` 返回 410。Compose 按 `docker/minio/Dockerfile` 构建该镜像，构建时从官方 GitHub Release 下载固定版本的二进制并校验 sha256；它运行与下架前镜像逐字节相同的 MinIO 二进制，基础镜像与镜像内附带文件则不同（不再包含 `mc`、`minisig` 与 `*_FILE` 变量默认值）。
+Compose 按 `docker/minio/Dockerfile` 构建 MinIO 镜像，从官方 GitHub Release 下载对应架构的固定版本二进制并校验 SHA-256。镜像包含运行服务和健康检查所需的文件。选择仓库内构建的原因见[MinIO 镜像构建决策](../develop-guides/decisions/archived/2026-09-26-minio-image-self-built.md)。
 
 这张表只覆盖 Compose 的主要镜像本体，不是完整的软件物料清单，也不承诺 `latest` 镜像的内容固定。镜像还可能包含各自的基础系统和传递依赖，离线交付前要按实际 digest 核对许可证、版权声明和对应源码。
 

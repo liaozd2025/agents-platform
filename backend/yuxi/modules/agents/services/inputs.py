@@ -25,6 +25,7 @@ from yuxi.modules.agents.scope import ActorScope
 from yuxi.modules.agents.services.attachments import serialize_attachment, stage_input_attachments
 from yuxi.modules.agents.services.cooperation_notifications import notify_user_intervention
 from yuxi.modules.agents.services.input_config import (
+    merge_mcp_selections,
     resolve_agent_context_snapshot,
     resolve_agent_run_model_spec,
     resolve_agent_run_tool_approval_mode,
@@ -33,12 +34,15 @@ from yuxi.modules.agents.services.public_items import serialize_public_items
 from yuxi.modules.agents.services.scheduler import dispatch_next_input
 from yuxi.modules.agents.services.thread_access import require_thread
 from yuxi.modules.identity.repositories.users import UserRepository
-from yuxi.modules.workspace.paths import ensure_bound_user_workdir
 from yuxi.modules.workspace.repositories.projects import ProjectRepository
-from yuxi.modules.workspace.services.bindings import resolve_session_workdir_binding
-from yuxi.modules.workspace.services.projects import create_implicit_project
+from yuxi.modules.workspace.services.bindings import ensure_session_workdir_available, resolve_session_workdir_binding
+from yuxi.modules.workspace.services.projects import create_implicit_project, materialize_implicit_project
 from yuxi.shared.errors import InvalidInputError, ResourceNotFoundError, StateConflictError
 from yuxi.shared.hashing import hash_id
+
+
+class InputTemporarilyBlockedError(StateConflictError):
+    """等待或暂停在写入 Input 和回执前阻止接收，调用方可记录重试时间。"""
 
 
 def thread_id_for_creation(scope: ActorScope, idempotency_key: str) -> str:
@@ -57,7 +61,9 @@ async def create_thread(
     project_id: str | None = None,
     title: str | None = None,
     messages: list[AgentRunInputMessage] | None = None,
+    naming_text: str | None = None,
     attachment_file_ids: list[str] | None = None,
+    mcps: list[str] | None = None,
     model_spec: str | None = None,
     tool_approval_mode: str | None = None,
     source: str = "public_api",
@@ -69,8 +75,10 @@ async def create_thread(
     require_idempotency_key(idempotency_key)
     input_messages = list(messages or [])
     file_ids = list(attachment_file_ids or [])
+    mcps = list(dict.fromkeys(mcps or []))
     if file_ids and not input_messages:
         raise InvalidInputError("附件必须随非空输入提交")
+    workdir_naming_text = None if project_id or input_messages else naming_text
     intent_hash = input_intent_hash(
         "yuxi.session.create",
         agent_slug,
@@ -82,6 +90,8 @@ async def create_thread(
         origin_metadata or {},
         [_message_intent(item) for item in input_messages],
         file_ids,
+        *([{"mcps": mcps}] if mcps else []),
+        *([{"workdir_naming_text": workdir_naming_text}] if workdir_naming_text else []),
     )
     receipt_repo = AgentInputReceiptRepository(db)
     existing = await receipt_repo.get_for_scope(uid=scope.uid, app_id=scope.app_id, thread_id=thread_id, idempotency_key=idempotency_key)
@@ -113,16 +123,20 @@ async def create_thread(
     except AgentBackendNotFoundError as exc:
         raise ResourceNotFoundError(str(exc)) from exc
     config_snapshot = await resolve_agent_context_snapshot(model_spec, tool_approval_mode, agent_item, backend, db)
+    if mcps:
+        config_snapshot["mcps"] = merge_mcp_selections(config_snapshot.get("mcps", []), mcps)
     thread_metadata = {"source": source, "channel": channel}
     try:
         async with db.begin_nested():
-            project = (
-                await ProjectRepository(db).lock_active_for_user(project_id, scope.uid)
-                if project_id
-                else await create_implicit_project(uid=scope.uid, db=db)
-            )
-            if project is None:
-                raise ResourceNotFoundError("Project 不存在或不可访问")
+            if project_id:
+                project = await ProjectRepository(db).lock_active_for_user(project_id, scope.uid)
+                if project is None:
+                    raise ResourceNotFoundError("Project 不存在或不可访问")
+            else:
+                first_text = workdir_naming_text
+                if input_messages:
+                    first_text = next((message.content for message in input_messages if message.content.strip()), None)
+                project = await create_implicit_project(uid=scope.uid, db=db, naming_text=first_text)
             agent_session = await SessionRepository(db).add_session(
                 uid=scope.uid,
                 agent_id=agent_slug,
@@ -147,7 +161,9 @@ async def create_thread(
             require_receipt_replay(existing, "yuxi.session.create", intent_hash)
             return _accepted(existing)
         raise StateConflictError("Thread 创建冲突") from exc
-    binding = await resolve_session_workdir_binding(agent_session=agent_session, uid=scope.uid, db=db, project=project)
+    if project_id:
+        binding = await resolve_session_workdir_binding(agent_session=agent_session, uid=scope.uid, db=db, project=project)
+        binding.open_existing()
     if input_messages:
         receipt = await accept_locked(
             db=db,
@@ -176,9 +192,10 @@ async def create_thread(
             event_type="yuxi.session.create",
             intent_hash=intent_hash,
         )
+    if not project_id:
+        # 有初始输入时，提交后调度器即可领取。目录必须先于该入口可见。
+        materialize_implicit_project(project)
     await db.commit()
-    if binding.materialize_managed:
-        ensure_bound_user_workdir(binding.uid, binding.workdir_path)
     await dispatch_next_input(uid=scope.uid, agent_slug=agent_session.agent_id, thread_id=agent_session.thread_id)
     return _accepted(receipt)
 
@@ -192,6 +209,7 @@ async def accept_message(
     mode: Literal["follow_up", "steer"] | None,
     messages: list[AgentRunInputMessage],
     attachment_file_ids: list[str] | None = None,
+    mcps: list[str] | None = None,
     model_spec: str | None = None,
     tool_approval_mode: str | None = None,
     source: str = "public_api",
@@ -205,6 +223,7 @@ async def accept_message(
         raise InvalidInputError("输入消息不能为空")
     if mode not in {None, "follow_up", "steer"}:
         raise InvalidInputError("不支持的输入模式")
+    mcps = list(dict.fromkeys(mcps or []))
     intent_hash = input_intent_hash(
         "agent.session.input.message",
         mode,
@@ -214,6 +233,7 @@ async def accept_message(
         origin_metadata or {},
         [_message_intent(item) for item in messages],
         list(attachment_file_ids or []),
+        *([{"mcps": mcps}] if mcps else []),
     )
     receipt_repo = AgentInputReceiptRepository(db)
     existing = await receipt_repo.get_for_scope(uid=scope.uid, app_id=scope.app_id, thread_id=thread_id, idempotency_key=idempotency_key)
@@ -227,6 +247,7 @@ async def accept_message(
         require_receipt_replay(existing, "agent.session.input.message", intent_hash)
         return _accepted(existing)
 
+    await ensure_session_workdir_available(agent_session=agent_session, uid=scope.uid, db=db)
     resume_queue = False
     if source == "public_api":
         from yuxi.modules.agents.services.cooperation import resume_tree_for_user_input
@@ -244,6 +265,7 @@ async def accept_message(
         mode=mode,
         messages=messages,
         attachment_file_ids=attachment_file_ids,
+        mcps=mcps,
         model_spec=model_spec,
         tool_approval_mode=tool_approval_mode,
         source=source,
@@ -274,9 +296,7 @@ async def get_receipt_snapshot(*, db: AsyncSession, scope: ActorScope, thread_id
 
 async def get_input_snapshot(*, db: AsyncSession, scope: ActorScope, thread_id: str, input_id: str) -> dict:
     """按完整作用域回读 Input 的接收与消费事实。"""
-    agent_session = await SessionRepository(db).get_session_by_thread_id(thread_id)
-    if agent_session is None or agent_session.uid != scope.uid or agent_session.app_id != scope.app_id:
-        raise ResourceNotFoundError("Thread 不存在")
+    await require_thread(db=db, scope=scope, thread_id=thread_id)
     input_item = await AgentInputRepository(db).get_for_scope(input_id=input_id, thread_id=thread_id, uid=scope.uid, app_id=scope.app_id)
     if input_item is None:
         raise ResourceNotFoundError("Input 不存在")
@@ -328,6 +348,7 @@ async def accept_locked(
     origin_metadata: dict | None,
     frozen_payload: dict | None = None,
     attachment_file_ids: list[str] | None = None,
+    mcps: list[str] | None = None,
 ) -> AgentInputReceipt:
     """在调用方事务与 Thread 锁内保存原始 Input、附件与接收回执。"""
     if agent_session.status != "active":
@@ -338,7 +359,7 @@ async def accept_locked(
         active_turn is not None and active_turn.status == "waiting" and (active_turn.waitpoint or {}).get("kind") == "cooperation"
     )
     if active_turn is not None and (active_turn.status == "cancelling" or (active_turn.status == "waiting" and not cooperation_wait)):
-        raise StateConflictError("当前 Turn 正在等待控制输入或取消清理")
+        raise InputTemporarilyBlockedError("当前 Turn 正在等待控制输入或取消清理")
 
     mode = mode or ("follow_up" if cooperation_wait or active_turn is None else "steer")
     if cooperation_wait and mode == "steer":
@@ -354,15 +375,22 @@ async def accept_locked(
         raise ResourceNotFoundError("智能体不存在")
     if agent_session.config_snapshot is None:
         raise ValueError("Session 缺少配置快照")
+    if mcps:
+        agent_session.config_snapshot = {
+            **agent_session.config_snapshot,
+            "mcps": merge_mcp_selections(agent_session.config_snapshot.get("mcps", []), mcps),
+        }
     snapshot = deepcopy(agent_session.config_snapshot)
     if mode == "steer" and active_turn is not None:
         current = await AgentRunRepository(db).get_run(active_turn.current_run_id)
         snapshot = deepcopy(current.input_payload["context_snapshot"])
+        if "mcps" in agent_session.config_snapshot:
+            snapshot["mcps"] = merge_mcp_selections(snapshot.get("mcps", []), agent_session.config_snapshot["mcps"])
     else:
         if model_spec is not None:
             snapshot["model"] = await resolve_agent_run_model_spec(model_spec, None, db)
         if tool_approval_mode is not None:
-            snapshot["tool_approval_mode"] = resolve_agent_run_tool_approval_mode(tool_approval_mode, None)
+            snapshot["tool_approval_mode"] = resolve_agent_run_tool_approval_mode(tool_approval_mode)
     input_payload = {**(frozen_payload or {}), "context_snapshot": snapshot}
 
     input_item = await input_repo.create(
@@ -395,7 +423,8 @@ async def accept_locked(
     if input_item.attachment_file_ids:
         await stage_input_attachments(db=db, scope=scope, input_item=input_item, file_ids=input_item.attachment_file_ids)
 
-    if source != "cooperation":
+    # 只有公开接口接收的用户输入会向父会话发送人工介入通知。
+    if source == "public_api":
         await notify_user_intervention(db, agent_session, key=receipt.id, action=mode)
     return receipt
 

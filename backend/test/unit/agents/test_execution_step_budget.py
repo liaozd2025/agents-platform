@@ -99,7 +99,15 @@ async def test_finite_task_completes_with_300_steps_and_rechecks_authorization(m
         registered_builtin_tool_names={tool_name},
         mcp_tool_servers={},
         mcp_tools={},
-        skill_runtime_snapshot={"effective_skills": [], "preloaded_skills": [], "runtime_skills": {}, "skill_metadata": {}},
+        skill_runtime_snapshot={
+            "context_skills": [],
+            "context_preload_skills": [],
+            "plugin_entry_contents": {},
+            "effective_skills": [],
+            "preloaded_skills": [],
+            "runtime_skills": {},
+            "skill_metadata": {},
+        },
     )
     monkeypatch.setattr(authorization.pg_manager, "get_async_session_context", session)
     monkeypatch.setattr(authorization, "_require_execution_actor", actor)

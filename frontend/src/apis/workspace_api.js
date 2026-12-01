@@ -1,16 +1,12 @@
 import { apiDelete, apiGet, apiPost, apiPut, buildQuery } from './base'
 
-export const getWorkspaceTree = (
-  path = '/',
-  recursive = false,
-  filesOnly = false,
-  includeUnboundProjectDirs = false
-) => {
+export const getWorkspaceUsage = (signal) => apiGet('/api/workspace/usage', { signal })
+
+export const getWorkspaceTree = (path = '/', recursive = false, filesOnly = false) => {
   const query = buildQuery({
     path,
     recursive,
-    files_only: filesOnly,
-    include_unbound_project_dirs: includeUnboundProjectDirs || undefined
+    files_only: filesOnly
   })
   return apiGet(`/api/workspace/tree?${query}`)
 }
@@ -19,6 +15,12 @@ export const getWorkspaceFileContent = (path) => {
   const query = buildQuery({ path })
   return apiGet(`/api/workspace/file?${query}`, {}, true, 'blob')
 }
+
+/** 主动打开个人文件，后端同时更新最近打开时间。 */
+export const openWorkspaceFile = (path) =>
+  apiPost(`/api/workspace/open-file?${buildQuery({ path })}`, {}, {}, true, 'blob')
+
+export const getRecentWorkspaceFiles = () => apiGet('/api/workspace/recent-files')
 
 export const getWorkspaceKnowledgeTree = (kbId, params = {}) => {
   const query = buildQuery({

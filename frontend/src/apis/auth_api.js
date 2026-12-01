@@ -56,12 +56,17 @@ async function getOIDCLoginUrl(redirectPath = '/') {
  * @returns {Promise<{ users: Array, total: number }>}
  *   total 取自响应头 X-Total-Count，供调用方判断是否还有未加载的用户
  */
-async function getUserAccessOptions({ keyword = '', skip = 0, limit = 100 } = {}) {
-  const params = new URLSearchParams({ skip: String(skip), limit: String(limit) })
+async function getUserAccessOptions({ keyword = '', search = '', skip, limit, includeUids, roles } = {}) {
+  const params = new URLSearchParams()
+  if (search.trim()) params.set('search', search.trim())
+  if (includeUids?.length) params.set('include_uids', includeUids.join(','))
+  if (roles?.length) params.set('roles', roles.join(','))
+  if (skip !== undefined) params.set('skip', String(skip))
+  if (limit !== undefined) params.set('limit', String(limit))
   if (keyword.trim()) params.set('keyword', keyword.trim())
 
   // 与其他接口默认只返回 JSON 的行为保持一致，此处额外读取分页总数响应头。
-  const response = await apiGet(`/api/auth/users/access-options?${params}`, {}, true, 'response')
+  const response = await apiGet(`/api/auth/users/access-options${params.size ? '?' + params : ''}`, {}, true, 'response')
   return { users: await response.json(), total: Number(response.headers.get('X-Total-Count') || 0) }
 }
 

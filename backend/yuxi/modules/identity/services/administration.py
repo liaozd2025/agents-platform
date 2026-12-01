@@ -102,6 +102,27 @@ async def create_department_with_admin(
         raise InvalidOperationError("同一父级下已存在同名组织节点")
     password_hash = AuthUtils.hash_password(admin_password)
     try:
+        dept_repo = DepartmentRepository(db)
+        user_repo = UserRepository(db)
+
+        if await dept_repo.exists_by_name(name):
+            raise InvalidOperationError("部门名称已存在")
+
+        if not re.fullmatch(r"[a-zA-Z0-9_]+", admin_uid):
+            raise InvalidOperationError("用户ID只能包含字母、数字和下划线")
+
+        if len(admin_uid) < 3 or len(admin_uid) > 20:
+            raise InvalidOperationError("用户ID长度必须在3-20个字符之间")
+
+        if await user_repo.exists_by_uid(admin_uid):
+            raise InvalidOperationError("用户ID已存在")
+
+        if admin_phone:
+            if not is_valid_phone_number(admin_phone):
+                raise InvalidOperationError("手机号格式不正确")
+            if await user_repo.exists_by_phone(admin_phone):
+                raise InvalidOperationError("手机号已存在")
+
         try:
             department_repository = DepartmentRepository(db)
             parent = await department_repository.get_by_id(ROOT_DEPARTMENT_ID)

@@ -15,12 +15,12 @@ import re
 import tempfile
 from typing import Any
 
+from langchain_core.tools import tool
 from langgraph.prebuilt.tool_node import ToolRuntime
 from pydantic import BaseModel, Field
 
 from yuxi.infrastructure.postgres.manager import pg_manager
 from yuxi.modules.extensions.tools.builtin.file_context import resolve_file_context
-from yuxi.modules.extensions.tools.registry import tool
 from yuxi.modules.reports import engine
 from yuxi.modules.reports.limits import ReportUploadError
 from yuxi.modules.reports.models import ReportTemplate
@@ -51,9 +51,7 @@ class FillReportTemplateInput(BaseModel):
     """按模板填充数据的输入。"""
 
     template: str = Field(description="模板 ID、标识（slug）或名称，必须是审核通过可填充的模板")
-    data: dict[str, Any] = Field(
-        description="要写入表单的数据，键用字段 key 或字段中文名均可；未提供的字段会留空"
-    )
+    data: dict[str, Any] = Field(description="要写入表单的数据，键用字段 key 或字段中文名均可；未提供的字段会留空")
     filename: str = Field(default="", description="输出文件名；为空时用「模板名.docx」")
 
 
@@ -115,9 +113,6 @@ async def _resolve_template(session, reference: str) -> tuple[ReportTemplate | N
 
 
 @tool(
-    category="builtin",
-    tags=["报表", "模板"],
-    display_name="列出报表模板",
     args_schema=ListReportTemplatesInput,
 )
 async def list_report_templates(query: str = "") -> Any:
@@ -136,21 +131,14 @@ async def list_report_templates(query: str = "") -> Any:
         模板摘要列表，含名称、标识、适用医院、状态与字段数量
     """
     async with pg_manager.get_async_session_context() as session:
-        items, total = await repo.list_templates(
-            session, query=query, current_only=True, limit=100
-        )
+        items, total = await repo.list_templates(session, query=query, current_only=True, limit=100)
     return {
         "total": total,
-        "items": [
-            {**_summary(item), "fillable": item.status == _FILLABLE_STATUS} for item in items
-        ],
+        "items": [{**_summary(item), "fillable": item.status == _FILLABLE_STATUS} for item in items],
     }
 
 
 @tool(
-    category="builtin",
-    tags=["报表", "模板"],
-    display_name="查看报表模板字段",
     args_schema=GetReportTemplateInput,
 )
 async def get_report_template(template: str) -> Any:
@@ -209,17 +197,12 @@ def _fill_sync(template_bytes: bytes, mapping: dict, data: dict, out_path: str) 
         handle.write(template_bytes)
         source_path = handle.name
     try:
-        return engine.fill(
-            source_path, mapping, data, out_path, fd=engine.field_dict(), strict=True
-        )
+        return engine.fill(source_path, mapping, data, out_path, fd=engine.field_dict(), strict=True)
     finally:
         os.unlink(source_path)
 
 
 @tool(
-    category="builtin",
-    tags=["报表", "模板"],
-    display_name="按模板填充报表",
     args_schema=FillReportTemplateInput,
 )
 async def fill_report_template(
@@ -281,10 +264,7 @@ async def fill_report_template(
     if ambiguous:
         return {
             "error": "字段里并列了多个候选值，文档未生成",
-            "fields": [
-                {"key": key, "name": fd.spec(key).get("name", key), "candidates": values}
-                for key, values in ambiguous.items()
-            ],
+            "fields": [{"key": key, "name": fd.spec(key).get("name", key), "candidates": values} for key, values in ambiguous.items()],
             "hint": "先向用户确认本次用哪一个值，再只传那一个；不要把多个候选拼在一起",
         }
 

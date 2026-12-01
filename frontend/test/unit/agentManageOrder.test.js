@@ -84,18 +84,18 @@ test('API 集成按动态凭据管理权限展示，授权撤销后不保留入�
     const { useUserStore } = await server.ssrLoadModule('/src/modules/identity/model/user.js')
     const user = useUserStore()
     user.effectivePermissions = ['api_key:manage_all']
-    const { default: Page } = await server.ssrLoadModule('/src/pages/AgentManageView.vue')
-    const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/agent-manage', component: {} }] })
-    await router.push('/agent-manage?tab=integration')
+    const { default: Page } = await server.ssrLoadModule('/src/pages/SystemManageView.vue')
+    const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/system-manage', component: {} }] })
+    await router.push('/system-manage?tab=integration')
     let state
     const app = createSSRApp({ setup() { state = Page.setup({}, { expose() {} }); return () => h('div') } })
     app.use(pinia)
     app.use(router)
     await renderToString(app)
-    assert.deepEqual(state.modelManageTabs.value.map((tab) => tab.key), ['integration'])
+    assert.deepEqual(state.tabs.value.map((tab) => tab.key), ['integration'])
     assert.equal(state.activeTab.value, 'integration')
     user.effectivePermissions = []
-    assert.deepEqual(state.modelManageTabs.value, [])
-    assert.equal(state.normalizeTab('integration'), null)
+    assert.deepEqual(state.tabs.value, [])
+    assert.equal(state.activeTab.value, undefined)
   } finally { disposePinia(pinia); await server.close(); delete globalThis.localStorage }
 })

@@ -11,15 +11,10 @@ organization:
 
 # 项目信息
 branding:
-  name: "九典制药智能体平台"
-  sidebar_name: "智能体平台"              # 侧边栏品牌位短名（侧边栏宽 230px 固定，全称会被省略号截断）
-  title: "让智能体可构建、可编排、可落地"     # 系统标题
-  subtitle: "开源智能体平台套件，融合 RAG 与知识图谱"          # 副标题（subtitles 为空时使用）
-  subtitles:
-    - "知识与智能体真正协同，每个回答都可溯源"
-    - "从回答问题到交付任务，工具与沙盒一站完成"
-    - "多租户、权限与模型治理，面向团队而非 Demo"
-    - "Docker Compose 一键部署，数据不出你的内网"
+  name: "语析"               # 产品名称
+  logo: "/favicon.svg"       # 产品 Logo（放在 frontend/public 目录下）
+  title: "让知识，成为行动。"  # 首页口号
+  login_bg: ""  # 留空使用登录页内置山茶折枝 SVG；填写其他图片地址则整张替换
 
 # 页脚信息
 footer:

@@ -52,7 +52,10 @@ async def test_inline_images_reach_model_with_distinct_persisted_paths(tmp_path,
     from yuxi.modules.workspace.workdir import Workdir
 
     monkeypatch.setenv("YUXI_USER_DATA_DIR", str(tmp_path))
+    from yuxi.modules.workspace.paths import user_workspace_dir
+
     ensure_user_workspace("inline-owner")
+    (user_workspace_dir("inline-owner") / "projects/inline/uploads").mkdir(parents=True)
     workdir = Workdir("projects/inline", Workspace("inline-owner"))
     images = [b"\x89PNG\r\n\x1a\nfirst", b"\xff\xd8\xffsecond"]
     original = HumanMessage(

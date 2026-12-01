@@ -498,6 +498,12 @@ select {
   line-height: 1.7;
   overflow-wrap: anywhere;
 }
+.message-image {
+  display: block;
+  max-width: 100%;
+  margin-bottom: 8px;
+  border-radius: 8px;
+}
 .from-user {
   justify-content: flex-end;
 }
@@ -860,6 +866,25 @@ select {
   display: grid;
   gap: 6px;
   font-size: 12px;
+}
+.waitpoint-panel fieldset {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+.waitpoint-panel legend {
+  padding: 0;
+}
+.waitpoint-panel label.option-choice {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+.waitpoint-panel .option-choice small {
+  display: block;
+  color: #667066;
 }
 .conversation-sidebar {
   width: 225px;
@@ -1261,6 +1286,26 @@ select {
   font-family: ui-monospace, monospace;
   overflow-wrap: anywhere;
   color: #688b77;
+}
+.browser-endpoint {
+  display: block;
+  margin: 8px 0 12px;
+  color: #607a6b;
+  font-size: 10px;
+  overflow-wrap: anywhere;
+}
+.browser-panel .runtime-facts {
+  margin-bottom: 12px;
+  font-size: 11px;
+}
+.browser-help {
+  margin: 0 0 12px;
+  color: #607a6b;
+  font-size: 11px;
+  line-height: 1.6;
+}
+.browser-panel > .secondary-button {
+  width: 100%;
 }
 .event-toolbar > div {
   display: flex;

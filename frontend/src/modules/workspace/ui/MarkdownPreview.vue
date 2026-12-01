@@ -15,7 +15,6 @@
   >
     <!-- 单根承接调用方 scoped 样式；正文替换只操作独立容器，保留 Vue 浮层。 -->
     <div ref="previewRef"></div>
-    <AnswerCitationModal v-if="selectedCitation" v-model:open="citationOpen" :citation="selectedCitation" />
     <ReferenceSourcePopover
       v-if="referencePreview"
       ref="referencePopover"
@@ -31,20 +30,17 @@
 </template>
 
 <script setup>
-import { defineAsyncComponent, h, render, computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
+import { h, render, computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
 import { useThemeStore } from '@/shared/model/theme'
-import { apiGet } from '@/apis/base.js'
-import { renderMarkdown, resolveMarkdownImageUrl } from '@/shared/lib/markdown_preview'
+import { apiGet } from '@/apis/base'
+import { renderMarkdown } from '@/shared/lib/markdown_preview'
+import { resolveMarkdownImageUrl } from '@/shared/lib/file_preview'
 import { decorateMarkdownReferences } from '@/shared/lib/markdownReferences'
 import ReferenceSourcePopover from '@/modules/workspace/ui/ReferenceSourcePopover.vue'
-import { resolveAnswerCitation } from '@/shared/lib/answerCitations'
-import { HTML_PREVIEW_MAX_HEIGHT, HTML_PREVIEW_MIN_HEIGHT } from '@/shared/lib/htmlPreviewRenderer'
-const AnswerCitationModal = defineAsyncComponent(() => import('@/modules/knowledge/ui/AnswerCitationModal.vue'))
 import WidgetRenderer from '@/shared/ui/WidgetRenderer.vue'
 import 'katex/dist/katex.min.css'
 defineOptions({ inheritAttrs: false })
 const props = defineProps({
-  citationSources: { type: Array, default: () => [] },
   widgets: { type: Boolean, default: false },
   widgetsDisabled: { type: Boolean, default: false },
   widgetAction: { type: Function, default: null },
@@ -79,7 +75,7 @@ const props = defineProps({
     default: false
   }
 })
-const emit = defineEmits(['open-reference'])
+const emit = defineEmits(['open-reference', 'rendered'])
 
 const themeStore = useThemeStore()
 /** 为组件与预览提供同源受保护图片读取，外源不携带凭据。 */
@@ -236,288 +232,18 @@ const highlightSourceLines = async () => {
 }
 
 watch([() => props.startLine, () => props.endLine], highlightSourceLines)
-const selectedCitationSource = ref('')
-const citationOpen = ref(false)
-const selectedCitation = computed(() =>
-  selectedCitationSource.value
-    ? resolveAnswerCitation(selectedCitationSource.value, props.citationSources)
-    : null
-)
 const copiedTimers = new WeakMap()
-const htmlPreviewFrames = new Map()
-const HTML_PREVIEW_HEIGHT_MESSAGE = 'yuxi-html-preview-height'
-
-const getHtmlPreviewCssNumber = (slot, property, fallback) => {
-  const preview = slot.closest('.html-preview-render')
-  const rawValue = preview ? getComputedStyle(preview).getPropertyValue(property) : ''
-  const parsedValue = Number.parseInt(rawValue, 10)
-  return Number.isFinite(parsedValue) ? parsedValue : fallback
-}
-
-const createMeasuredSrcdoc = (html, previewId) => {
-  const scriptEndTag = '<' + '/script>'
-  const baseStyle = `<style data-yuxi-html-preview-base>
-html,
-body {
-  margin: 0;
-  min-height: 0;
-}
-
-body {
-  overflow: auto;
-}
-
-*,
-*::before,
-*::after {
-  box-sizing: border-box;
-}
-
-.yk-markdown-preview {
-  .html-preview-render {
-    width: var(--html-preview-width, 800px);
-    max-width: 100%;
-    margin: 14px 0;
-    overflow: hidden;
-    background: var(--gray-0);
-  }
-
-  .html-preview-frame-slot {
-    display: block;
-    width: 100%;
-    height: var(--html-preview-min-height, 1px);
-    max-height: var(--html-preview-max-height, 700px);
-    background: #fff;
-  }
-
-  .html-preview-loading-slot {
-    display: block;
-    width: 100%;
-    height: min(var(--html-preview-loading-height, 180px), 29vh);
-    padding: 14px;
-    background: linear-gradient(180deg, #fff 0%, var(--gray-50) 100%);
-  }
-
-  .html-preview-loading-canvas {
-    box-sizing: border-box;
-    width: 100%;
-    height: 100%;
-    padding: 14px 18px;
-  }
-
-  .html-preview-loading-text {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip: rect(0, 0, 0, 0);
-    white-space: nowrap;
-  }
-
-  .html-preview-skeleton {
-    position: relative;
-    overflow: hidden;
-    border-radius: 50%;
-    background: var(--gray-100);
-  }
-
-  .html-preview-skeleton::after {
-    content: '';
-    position: absolute;
-    inset: 0;
-    transform: translateX(-100%);
-    background: linear-gradient(
-      90deg,
-      transparent 0%,
-      rgba(255, 255, 255, 0.62) 48%,
-      transparent 100%
-    );
-    animation: html-preview-skeleton-shimmer 1.45s ease-in-out infinite;
-  }
-
-  .html-preview-skeleton-title {
-    width: min(280px, 52%);
-    height: 20px;
-    margin-bottom: 14px;
-    border-radius: 6px;
-  }
-
-  .html-preview-skeleton-grid {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 10px;
-    margin-bottom: 12px;
-  }
-
-  .html-preview-skeleton-card {
-    height: 42px;
-    border-radius: 8px;
-  }
-
-  .html-preview-skeleton-line {
-    width: 70%;
-    height: 14px;
-    margin-top: 8px;
-    border-radius: 999px;
-  }
-
-  .html-preview-skeleton-line.wide {
-    width: 88%;
-  }
-
-  .html-preview-skeleton-line.short {
-    width: 46%;
-  }
-
-  .html-preview-srcdoc {
-    display: none;
-  }
-
-  .html-preview-frame {
-    display: block;
-    width: 100%;
-    height: 100%;
-    border: 0;
-    background: #fff;
-  }
-
-
-}
-</style>`
-  const script = `<script>
-(() => {
-  const previewId = ${JSON.stringify(previewId)};
-  const ignoredTags = new Set(['SCRIPT', 'STYLE', 'LINK', 'META', 'TITLE']);
-  const getContentHeight = () => {
-    const body = document.body;
-    if (!body) return 0;
-
-    const bodyRect = body.getBoundingClientRect();
-    const bodyStyle = getComputedStyle(body);
-    const paddingTop = Number.parseFloat(bodyStyle.paddingTop) || 0;
-    const paddingBottom = Number.parseFloat(bodyStyle.paddingBottom) || 0;
-    let bottom = paddingTop + paddingBottom;
-
-    for (const child of body.children) {
-      if (ignoredTags.has(child.tagName)) continue;
-
-      const rect = child.getBoundingClientRect();
-      const style = getComputedStyle(child);
-      const marginBottom = Number.parseFloat(style.marginBottom) || 0;
-      bottom = Math.max(bottom, rect.bottom - bodyRect.top + marginBottom);
-    }
-
-    return Math.ceil(Math.max(bottom, body.scrollHeight));
-  };
-  const sendHeight = () => {
-    const height = getContentHeight();
-    parent.postMessage({ type: ${JSON.stringify(HTML_PREVIEW_HEIGHT_MESSAGE)}, id: previewId, height }, '*');
-  };
-  document.querySelectorAll('img, video').forEach((node) => {
-    node.addEventListener('load', sendHeight);
-    node.addEventListener('error', sendHeight);
-  });
-  if (document.fonts && document.fonts.ready) {
-    document.fonts.ready.then(sendHeight).catch(() => {});
-  }
-  window.addEventListener('DOMContentLoaded', sendHeight);
-  window.addEventListener('load', sendHeight);
-  if (typeof ResizeObserver !== 'undefined') {
-    const observer = new ResizeObserver(sendHeight);
-    if (document.body) observer.observe(document.body);
-    document.querySelectorAll('body > *').forEach((node) => observer.observe(node));
-  }
-  setTimeout(sendHeight, 0);
-  setTimeout(sendHeight, 100);
-  setTimeout(sendHeight, 500);
-})();
-${scriptEndTag}`
-
-  const withBaseStyle = /<\/head\s*>/i.test(html)
-    ? html.replace(/<\/head\s*>/i, `${baseStyle}</head>`)
-    : `${baseStyle}${html}`
-
-  return /<\/body\s*>/i.test(withBaseStyle)
-    ? withBaseStyle.replace(/<\/body\s*>/i, `${script}</body>`)
-    : `${withBaseStyle}${script}`
-}
-
-const handleHtmlPreviewHeight = (event) => {
-  const data = event.data
-  if (!data || data.type !== HTML_PREVIEW_HEIGHT_MESSAGE) return
-
-  const entry = htmlPreviewFrames.get(data.id)
-  if (!entry || event.source !== entry.iframe.contentWindow) return
-
-  const contentHeight = Number(data.height)
-  if (!Number.isFinite(contentHeight) || contentHeight <= 0) return
-
-  const minHeight = getHtmlPreviewCssNumber(
-    entry.slot,
-    '--html-preview-min-height',
-    HTML_PREVIEW_MIN_HEIGHT
-  )
-  const maxHeight = getHtmlPreviewCssNumber(
-    entry.slot,
-    '--html-preview-max-height',
-    HTML_PREVIEW_MAX_HEIGHT
-  )
-  const nextHeight = Math.min(Math.max(Math.ceil(contentHeight), minHeight), maxHeight)
-  entry.slot.style.height = `${nextHeight}px`
-  entry.slot.dataset.overflow = contentHeight > maxHeight ? 'true' : 'false'
-}
-
-
-const cleanupHtmlPreviewFrames = () => {
-  const root = previewRef.value
-  for (const [previewId, entry] of htmlPreviewFrames) {
-    if (!root || !entry.slot.isConnected || !root.contains(entry.slot)) {
-      htmlPreviewFrames.delete(previewId)
-    }
-  }
-}
-
-
-const enhanceHtmlPreviews = () => {
-  const root = previewRef.value
-  if (!root) return
-
-  root.querySelectorAll('.html-preview-frame-slot').forEach((slot) => {
-    if (slot.querySelector('iframe')) return
-
-    const iframe = document.createElement('iframe')
-    const previewId = `html-preview-${
-      globalThis.crypto?.randomUUID
-        ? globalThis.crypto.randomUUID()
-        : `${Date.now()}-${Math.random()}`
-    }`
-    iframe.className = 'html-preview-frame'
-    iframe.title = 'HTML 预览'
-    iframe.setAttribute('sandbox', 'allow-scripts')
-    iframe.setAttribute('loading', 'lazy')
-    iframe.setAttribute('referrerpolicy', 'no-referrer')
-    iframe.setAttribute('scrolling', 'auto')
-    iframe.srcdoc = createMeasuredSrcdoc(
-      slot.parentElement?.querySelector('.html-preview-srcdoc')?.textContent || '',
-      previewId
-    )
-    htmlPreviewFrames.set(previewId, { iframe, slot })
-    slot.appendChild(iframe)
-  })
-}
-
 const widgetMounts = new Set()
 const imageBlobUrls = new Map()
-let pendingMarkdownHtml = null
+let pendingMarkdown = null
 
 const getWidgetPreviewKey = (preview) => {
-  if (preview.matches('.html-preview-render')) return `html:${preview.querySelector('.html-preview-srcdoc')?.textContent || ''}`
-  return `widget:${preview.querySelector('.widget-mount')?.dataset.widgetClosed || ''}:${preview.querySelector('.widget-source')?.textContent || ''}`
+  return `${preview.querySelector('.widget-mount')?.dataset.widgetClosed || ''}:${preview.querySelector('.widget-source')?.textContent || ''}`
 }
 
 const collectExistingWidgets = (root) => {
   const previewsByKey = new Map()
-  root.querySelectorAll('.widget-preview-render, .html-preview-render').forEach((preview) => {
+  root.querySelectorAll('.widget-preview-render').forEach((preview) => {
     if (preview.parentElement !== root) return
     const key = getWidgetPreviewKey(preview)
     const previews = previewsByKey.get(key) || []
@@ -556,14 +282,14 @@ const replaceRangeBefore = (root, startNode, endNode, nextNodes) => {
   root.removeChild(marker)
 }
 
-const replaceHtmlPreservingWidgets = (html) => {
+const replaceHtmlPreservingWidgets = (html, content = '') => {
   const root = previewRef.value
   if (!root) {
-    pendingMarkdownHtml = html
+    pendingMarkdown = { html, content }
     return false
   }
 
-  pendingMarkdownHtml = null
+  pendingMarkdown = null
   if (!html) {
     root.replaceChildren()
     return true
@@ -574,7 +300,7 @@ const replaceHtmlPreservingWidgets = (html) => {
   template.innerHTML = html
   const nextNodes = [...template.content.childNodes]
   const hasReusablePreview = nextNodes.some((node) => {
-    if (!(node instanceof Element) || !node.matches('.widget-preview-render, .html-preview-render')) return false
+    if (!(node instanceof Element) || !node.matches('.widget-preview-render')) return false
 
     const key = getWidgetPreviewKey(node)
     return existingPreviews.get(key)?.some((preview) => preview.isConnected)
@@ -588,7 +314,7 @@ const replaceHtmlPreservingWidgets = (html) => {
   const pendingNodes = []
   let cursor = root.firstChild
   nextNodes.forEach((nextNode) => {
-    if (!(nextNode instanceof Element) || !nextNode.matches('.widget-preview-render, .html-preview-render')) {
+    if (!(nextNode instanceof Element) || !nextNode.matches('.widget-preview-render')) {
       pendingNodes.push(nextNode)
       return
     }
@@ -650,7 +376,7 @@ const enhanceCodeBlocks = () => {
   const root = previewRef.value
   if (!root) return
 
-  root.querySelectorAll('pre:not(.fm-json):not(.widget-source):not(.html-preview-srcdoc)').forEach((pre) => {
+  root.querySelectorAll('pre:not(.fm-json):not(.widget-source)').forEach((pre) => {
     if (pre.closest('.markdown-code-block')) return
 
     const parent = pre.parentNode
@@ -714,13 +440,12 @@ const enhanceDocumentImages = () => {
 }
 
 onMounted(async () => {
-  window.addEventListener('message', handleHtmlPreviewHeight)
-  if (pendingMarkdownHtml === null) return
+  if (!pendingMarkdown || pendingMarkdown.content !== props.content) return
 
-  replaceHtmlPreservingWidgets(pendingMarkdownHtml)
+  const { html, content } = pendingMarkdown
+  replaceHtmlPreservingWidgets(html)
+  emit('rendered', content)
   await nextTick()
-  cleanupHtmlPreviewFrames()
-  enhanceHtmlPreviews()
   enhanceWidgets()
   enhanceDocumentImages()
   if (props.codeCopy) enhanceCodeBlocks()
@@ -728,8 +453,6 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
-  window.removeEventListener('message', handleHtmlPreviewHeight)
-  htmlPreviewFrames.clear()
   closeReferencePreview()
   for (const slot of widgetMounts) render(null, slot)
   widgetMounts.clear()
@@ -756,9 +479,7 @@ watch(
     if (!content) {
       revokeImageBlobUrls()
       replaceHtmlPreservingWidgets('')
-      cleanupHtmlPreviewFrames()
-  enhanceHtmlPreviews()
-  enhanceWidgets()
+      enhanceWidgets()
       return
     }
 
@@ -767,16 +488,14 @@ watch(
       widgets,
       sourceLines: props.sourceLines || props.references.length > 0
     })
-    if (!expired) {
-      replaceHtmlPreservingWidgets(html)
+    if (!expired && replaceHtmlPreservingWidgets(html, content)) {
+      emit('rendered', content)
       revokeImageBlobUrls(true)
       await highlightSourceLines()
 
       await nextTick()
       if (expired) return
-      cleanupHtmlPreviewFrames()
-  enhanceHtmlPreviews()
-  enhanceWidgets()
+      enhanceWidgets()
       enhanceDocumentImages()
       if (codeCopy) enhanceCodeBlocks()
       decorateMarkdownReferences(previewRef.value, props.references)
@@ -790,13 +509,6 @@ const handleMarkdownAction = async (e) => {
   const target = e.target instanceof Element ? e.target : e.target?.parentElement
   if (!target) return
 
-  const citationButton = target.closest('.citation-ref[data-citation-source]')
-  if (citationButton && previewRef.value?.contains(citationButton)) {
-    e.preventDefault()
-    selectedCitationSource.value = citationButton.dataset.citationSource
-    citationOpen.value = true
-    return
-  }
   const reference = target.closest('.reference-citation')
   if (reference) {
     const citations = referenceCitations(reference)
@@ -913,16 +625,14 @@ const copySvgAsPng = async (svgEl, btn) => {
     ctx.drawImage(img, 0, 0, width, height)
 
     const pngBlob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'))
-    if (pngBlob) {
-      await navigator.clipboard.write([new ClipboardItem({ 'image/png': pngBlob })])
-      showCopiedFeedback(btn)
-    }
+    if (!pngBlob) throw new Error('PNG 编码失败')
+    await navigator.clipboard.write([new ClipboardItem({ 'image/png': pngBlob })])
+    showCopiedFeedback(btn)
   } catch (err) {
     console.error('复制为 PNG 失败:', err)
-    // fallback: 尝试复制 SVG 源码
     try {
       await writeTextToClipboard(svgContent)
-      console.log('PNG 复制失败，已回退复制 SVG 源码')
+      showCopiedFeedback(btn, '已复制 SVG 源码')
     } catch (fallbackErr) {
       console.error('复制 SVG 源码失败:', fallbackErr)
     }
@@ -931,12 +641,12 @@ const copySvgAsPng = async (svgEl, btn) => {
   }
 }
 
-// 反馈：按钮文字短暂变为「已复制」
-const showCopiedFeedback = (btn) => {
+// 反馈：按钮文字短暂变为成功文案，默认表示 PNG 或纯文本已复制。
+const showCopiedFeedback = (btn, label = '已复制') => {
   const originalText = btn.dataset.originalText || btn.textContent
   btn.dataset.originalText = originalText
   btn.classList.add('is-copied')
-  btn.textContent = '已复制'
+  btn.textContent = label
   const existingTimer = copiedTimers.get(btn)
   if (existingTimer) window.clearTimeout(existingTimer)
 
@@ -1422,116 +1132,5 @@ const showCopiedFeedback = (btn) => {
       color: var(--gray-900);
     }
   }
-}
-
-.yk-markdown-preview {
-  .html-preview-render {
-    width: var(--html-preview-width, 800px);
-    max-width: 100%;
-    margin: 14px 0;
-    overflow: hidden;
-    background: var(--gray-0);
-  }
-
-  .html-preview-frame-slot {
-    display: block;
-    width: 100%;
-    height: var(--html-preview-min-height, 1px);
-    max-height: var(--html-preview-max-height, 700px);
-    background: #fff;
-  }
-
-  .html-preview-loading-slot {
-    display: block;
-    width: 100%;
-    height: min(var(--html-preview-loading-height, 180px), 29vh);
-    padding: 14px;
-    background: linear-gradient(180deg, #fff 0%, var(--gray-50) 100%);
-  }
-
-  .html-preview-loading-canvas {
-    box-sizing: border-box;
-    width: 100%;
-    height: 100%;
-    padding: 14px 18px;
-  }
-
-  .html-preview-loading-text {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip: rect(0, 0, 0, 0);
-    white-space: nowrap;
-  }
-
-  .html-preview-skeleton {
-    position: relative;
-    overflow: hidden;
-    border-radius: 50%;
-    background: var(--gray-100);
-  }
-
-  .html-preview-skeleton::after {
-    content: '';
-    position: absolute;
-    inset: 0;
-    transform: translateX(-100%);
-    background: linear-gradient(
-      90deg,
-      transparent 0%,
-      rgba(255, 255, 255, 0.62) 48%,
-      transparent 100%
-    );
-    animation: html-preview-skeleton-shimmer 1.45s ease-in-out infinite;
-  }
-
-  .html-preview-skeleton-title {
-    width: min(280px, 52%);
-    height: 20px;
-    margin-bottom: 14px;
-    border-radius: 6px;
-  }
-
-  .html-preview-skeleton-grid {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 10px;
-    margin-bottom: 12px;
-  }
-
-  .html-preview-skeleton-card {
-    height: 42px;
-    border-radius: 8px;
-  }
-
-  .html-preview-skeleton-line {
-    width: 70%;
-    height: 14px;
-    margin-top: 8px;
-    border-radius: 999px;
-  }
-
-  .html-preview-skeleton-line.wide {
-    width: 88%;
-  }
-
-  .html-preview-skeleton-line.short {
-    width: 46%;
-  }
-
-  .html-preview-srcdoc {
-    display: none;
-  }
-
-  .html-preview-frame {
-    display: block;
-    width: 100%;
-    height: 100%;
-    border: 0;
-    background: #fff;
-  }
-
-
 }
 </style>

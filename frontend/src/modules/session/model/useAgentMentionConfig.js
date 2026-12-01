@@ -9,7 +9,7 @@ import {
 
 const MENTION_FIELDS = [
   ['knowledges', 'knowledgeBases'],
-  ['mcps', 'mcps'],
+  ['plugins', 'plugins'],
   ['skills', 'skills']
 ]
 
@@ -28,6 +28,10 @@ const normalizeMentionResource = (option, kind) => {
     }
   }
 
+  if (kind === 'plugins') {
+    return { id: value, name, description }
+  }
+
   return {
     slug: value,
     name,
@@ -39,6 +43,8 @@ export function useAgentMentionConfig({
   currentThreadAttachments,
   configurableItems,
   agentConfig,
+  sessionResources,
+  mcpServers,
   agents
 }) {
   const mentionConfig = computed(() => {
@@ -70,21 +76,34 @@ export function useAgentMentionConfig({
 
     const configItems = configurableItems.value || {}
     const currentConfig = agentConfig.value || {}
+    const directMcpSlugs = new Set(
+      getAgentConfigOptions(configItems.mcps).map(getAgentConfigOptionValue)
+    )
     const resources = {}
-    MENTION_FIELDS.forEach(([field, output]) => {
-      const options = getAgentConfigOptions(configItems[field])
-      const byValue = new Map(options.map((option) => [getAgentConfigOptionValue(option), option]))
-      const selected = getVisibleAgentResourceSelection(currentConfig[field], configItems[field], [
-        ...byValue.keys()
-      ])
-      resources[output] = [...new Set(selected)]
-        .map((value) => normalizeMentionResource(byValue.get(value), field))
+    const sessionOptions = sessionResources?.value
+    for (const [field, output] of MENTION_FIELDS) {
+      let selectedOptions
+      if (sessionOptions == null) {
+        const options = getAgentConfigOptions(configItems[field])
+        const byValue = new Map(options.map((option) => [getAgentConfigOptionValue(option), option]))
+        const selected = getVisibleAgentResourceSelection(
+          currentConfig[field], configItems[field], [...byValue.keys()]
+        )
+        selectedOptions = [...new Set(selected)].map((value) => byValue.get(value))
+      } else {
+        selectedOptions = sessionOptions[field] || []
+      }
+      resources[output] = selectedOptions
+        .map((option) => normalizeMentionResource(option, field))
         .filter(Boolean)
-    })
+    }
 
     return {
       files,
       ...resources,
+      mcps: (mcpServers?.value || [])
+        .filter((server) => server.available && directMcpSlugs.has(server.slug))
+        .map(({ slug, name, description }) => ({ slug, name, description: description || '' })),
       agents: (agents?.value || []).filter((agent) => agent.can_run && agent.agent_id)
     }
   })

@@ -11,105 +11,27 @@ globalThis.localStorage = {
   removeItem: () => {}
 }
 
-test('切换身份清空详情与历史，迟到列表不能回写，新账号不等待旧请求', async () => {
+test('旧账号的新建请求结束时保留新账号的导航锁', async (t) => {
   const server = await createTestServer({ server: { middlewareMode: true }, appType: 'custom' })
-  setActivePinia(createPinia())
-  try {
-    const { useUserStore } = await server.ssrLoadModule('/src/modules/identity/model/user.js')
-    const { useChatThreadsStore } = await server.ssrLoadModule('/src/modules/session/model/chatThreads.js')
-    const { threadApi } = await server.ssrLoadModule('/src/apis/agent_api.js')
-    const user = useUserStore()
-    const store = useChatThreadsStore()
-    user.userId = 'old-user'
-    store.upsertThread({ id: 'old-detail', yuxi: {} })
-    store.setCurrentThreadId('old-detail')
-    store.setThreadCreationInFlight(true)
-    let resolveOldPage
-    threadApi.getHistoryThreads = async (_agent, _limit, _after, { isPinned } = {}) => {
-      if (isPinned) return { data: [], has_more: false }
-      return new Promise((resolve) => { resolveOldPage = resolve })
-    }
-    const oldLoad = store.loadThreads()
-    await new Promise(setImmediate)
-    user.userId = 'new-user'
-    assert.deepEqual(store.threads, [])
-    assert.deepEqual(store.historyThreads, [])
-    assert.equal(store.currentThreadId, null)
-    assert.equal(store.threadCreationInFlight, false)
-    threadApi.getHistoryThreads = async (_agent, _limit, after, { isPinned } = {}) => {
-      assert.equal(after, isPinned ? null : undefined)
-      return { data: isPinned ? [] : [{ id: 'new-user-thread', yuxi: {} }], has_more: false }
-    }
-    await store.loadThreads()
-    resolveOldPage({ data: [{ id: 'old-user-thread', yuxi: {} }], last_id: 'old-cursor', has_more: true })
-    await oldLoad
-    assert.deepEqual(store.historyThreads.map((thread) => thread.id), ['new-user-thread'])
-    assert.deepEqual(store.threads.map((thread) => thread.id), ['new-user-thread'])
-    assert.equal(store.hasMoreThreads, false)
-  } finally { await server.close() }
+  t.after(() => server.close())
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  const { useChatThreadsStore } = await server.ssrLoadModule('/src/modules/session/model/chatThreads.js')
+  const { useUserStore } = await server.ssrLoadModule('/src/modules/identity/index.js')
+  const user = useUserStore(pinia)
+  const store = useChatThreadsStore(pinia)
+  user.userId = 'first-user'
+  const finishFirst = store.beginThreadCreation()
+  user.userId = 'second-user'
+  assert.equal(store.threadCreationInFlight, false)
+  const finishSecond = store.beginThreadCreation()
+  finishFirst()
+  assert.equal(store.threadCreationInFlight, true)
+  finishSecond()
+  assert.equal(store.threadCreationInFlight, false)
 })
 
-test('reset 使旧翻页、排队创建与迟到写入失效，保留新会话状态', async () => {
-  const server = await createTestServer({ server: { middlewareMode: true }, appType: 'custom' })
-  setActivePinia(createPinia())
-  try {
-    const { useChatThreadsStore } = await server.ssrLoadModule('/src/modules/session/model/chatThreads.js')
-    const { threadApi } = await server.ssrLoadModule('/src/apis/agent_api.js')
-    const store = useChatThreadsStore()
-    let resolveOldPage
-    let creations = 0
-    threadApi.getHistoryThreads = () => new Promise((resolve) => { resolveOldPage = resolve })
-    threadApi.createThread = async () => { creations++; return { id: 'new', yuxi: {} } }
-    const oldLoad = store.loadMoreThreads()
-    await new Promise(setImmediate)
-    const oldCreate = store.createThread('old-agent')
-    store.reset()
-    assert.equal(store.isLoadingMoreThreads, false)
-    await store.createThread('new-agent')
-    resolveOldPage({ data: [{ id: 'old', yuxi: {} }], has_more: true })
-    await Promise.all([oldLoad, oldCreate])
-    assert.equal(creations, 1)
-    assert.deepEqual(store.historyThreads.map((thread) => thread.id), ['new'])
-
-    for (const operation of ['createThread', 'updateThread', 'markThreadViewed']) {
-      let resolveResponse
-      threadApi[operation] = () => new Promise((resolve) => { resolveResponse = resolve })
-      const pending = operation === 'updateThread'
-        ? store.updateThread('old', 'rename') : store[operation]('old')
-      await new Promise(setImmediate)
-      store.reset()
-      store.upsertThread({ id: 'current-detail', yuxi: {} })
-      resolveResponse({ id: 'old', yuxi: {} })
-      await pending
-      assert.deepEqual(store.threads.map((thread) => thread.id), ['current-detail'], operation)
-      assert.deepEqual(store.historyThreads, [])
-    }
-  } finally { await server.close() }
-})
-
-test('线程创建期间共享 Store 拒绝外层切换，创建结果可显式提交', async () => {
-  const server = await createTestServer({ server: { middlewareMode: true }, appType: 'custom' })
-  setActivePinia(createPinia())
-  try {
-    const { useChatThreadsStore } = await server.ssrLoadModule(
-      '/src/modules/session/model/chatThreads.js'
-    )
-    const store = useChatThreadsStore()
-    store.setCurrentThreadId('thread-before')
-    store.setThreadCreationInFlight(true)
-
-    assert.equal(store.setCurrentThreadId('thread-sidebar'), false)
-    assert.equal(store.currentThreadId, 'thread-before')
-    assert.equal(store.setCurrentThreadId('thread-created', { force: true }), true)
-    assert.equal(store.currentThreadId, 'thread-created')
-
-    store.setThreadCreationInFlight(false)
-  } finally {
-    await server.close()
-  }
-})
-
-test('Project 删除后 Store 只移除对应 Session 并清空当前选择', async () => {
+test('Project 删除后列表只移除对应 Session', async () => {
   const server = await createTestServer({ server: { middlewareMode: true }, appType: 'custom' })
   setActivePinia(createPinia())
   try {
@@ -121,10 +43,8 @@ test('Project 删除后 Store 只移除对应 Session 并清空当前选择', as
       { id: 'a', yuxi: { project_id: 'project-a' } },
       { id: 'b', yuxi: { project_id: 'project-b' } }
     ]
-    store.setCurrentThreadId('a')
     assert.deepEqual(store.removeThreadsByProject('project-a'), ['a'])
     assert.deepEqual(store.threads, [{ id: 'b', yuxi: { project_id: 'project-b' } }])
-    assert.equal(store.currentThreadId, null)
   } finally {
     await server.close()
   }
@@ -166,8 +86,10 @@ for (const mutation of ['pin', 'archive', 'create', 'detail']) {
       if (mutation === 'pin') await store.updateThread('boundary', null, true)
       if (mutation === 'archive') await store.archiveThread('boundary')
       if (mutation === 'create') await store.createThread('agent')
-      if (mutation === 'detail')
-        store.upsertThread({ id: 'child', yuxi: { parent_session_id: 'first' } })
+      if (mutation === 'detail') {
+        store.updateThreadSummary('child', { status: 'in_progress' })
+        assert.equal(store.threads.some(session => session.id === 'child'), false)
+      }
       await store.loadMoreThreads()
       assert.deepEqual(calls, [
         { limit: 100, after: undefined },
@@ -296,7 +218,7 @@ test('后台状态读取与改名串行，迟到资源不会覆盖已保存的�
       '/src/modules/session/model/chatThreads.js'
     )
     const store = useChatThreadsStore()
-    store.upsertThread({ id: 'session', yuxi: { title: '旧标题' } })
+    store.threads = [{ id: 'session', yuxi: { title: '旧标题' } }]
     const syncing = store.syncThreadStatuses()
     await new Promise(setImmediate)
     const renamed = store.updateThread('session', '已保存的新标题')
@@ -313,50 +235,68 @@ test('后台状态读取与改名串行，迟到资源不会覆盖已保存的�
   }
 })
 
-
-test('按上游规则保留当前归档详情，但不把未打开的归档会话加入缓存', async () => {
-  const server = await createTestServer({ server: { middlewareMode: true }, appType: 'custom' })
+test('条件刷新逐页复用置顶游标，变化页更新侧栏且换账号后不发旧 ETag', async (t) => {
+  const server = await createTestServer({ server: { middlewareMode: true } })
+  t.after(() => server.close())
   setActivePinia(createPinia())
-  try {
-    const { useChatThreadsStore } = await server.ssrLoadModule('/src/modules/session/model/chatThreads.js')
-    const store = useChatThreadsStore()
-    store.upsertThread({ id: 'archived-other', yuxi: { archived: true } })
-    assert.deepEqual(store.threads, [])
-    store.setCurrentThreadId('archived-current')
-    store.upsertThread({ id: 'archived-current', yuxi: { archived: true } })
-    assert.equal(store.currentThread.id, 'archived-current')
-    store.upsertThread({ id: 'active', yuxi: { archived: false } })
-    store.upsertThread({ id: 'active', yuxi: { archived: true } })
-    assert.equal(store.threads.find(thread => thread.id === 'active').yuxi.archived, true)
-  } finally { await server.close() }
-})
+  const { useChatThreadsStore } = await server.ssrLoadModule('/src/modules/session/model/chatThreads.js')
+  const { useUserStore } = await server.ssrLoadModule('/src/modules/identity/index.js')
+  const user = useUserStore()
+  const store = useChatThreadsStore()
+  const calls = []
+  let refreshed = false
+  let heldNormal
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    const params = new URL(url, 'http://local.test').searchParams
+    const after = params.get('after')
+    const pinned = params.get('is_pinned') === 'true'
+    const id = pinned ? after ? 'old-pin' : 'pin-boundary' : 'normal'
+    const status = refreshed && id === 'old-pin' ? 'completed' : 'idle'
+    const etag = `W/"${id}-${status}"`
+    const sent = options.headers['If-None-Match']
+    calls.push([options.headers.Authorization, id, sent])
+    if (heldNormal && id === 'normal' && options.headers.Authorization === 'Bearer user-a') {
+      heldNormal.started.resolve()
+      await heldNormal.finish.promise
+    }
+    if (sent === etag) return new Response(null, { status: 304, headers: { ETag: etag } })
+    return Response.json({
+      data: [{
+        id, status, yuxi: { is_pinned: pinned, title: status === 'completed' ? '完成' : '初始', tool_approval_mode: 'ask' }
+      }],
+      has_more: pinned && !after,
+      last_id: id
+    }, { headers: { ETag: etag } })
+  })
 
+  user.token = 'user-a'
+  await store.loadThreads()
+  assert.deepEqual(store.threads.map(thread => thread.id), ['normal', 'pin-boundary', 'old-pin'])
+  assert.ok(calls.every(call => call[2] === undefined))
+  // 模拟编辑器对审批模式的乐观更新，分页快照仍须代表 ETag 对应的服务端正文。
+  store.threads.find(thread => thread.id === 'normal').yuxi.tool_approval_mode = 'always_trust'
 
-test('自动 root 详情缓存不进入历史，用户新建与分页会话仍显示', async (t) => {
-  const server = await createTestServer({ server: { middlewareMode: true }, appType: 'custom' })
-  setActivePinia(createPinia())
-  try {
-    const { threadApi } = await server.ssrLoadModule('/src/apis/agent_api.js')
-    t.mock.method(threadApi, 'getHistoryThreads', async (_agent, _limit, after, { isPinned } = {}) => {
-      if (isPinned) return { data: [], has_more: false }
-      return after
-        ? { data: [{ id: 'older', yuxi: {} }], last_id: 'older', has_more: false }
-        : { data: [{ id: 'first', yuxi: {} }], last_id: 'first', has_more: true }
-    })
-    t.mock.method(threadApi, 'createThread', async () => ({ id: 'created', yuxi: {} }))
-    const { useChatThreadsStore } = await server.ssrLoadModule('/src/modules/session/model/chatThreads.js')
-    const store = useChatThreadsStore()
-    await store.loadThreads()
-    store.upsertThread({ id: 'auto-root', yuxi: { parent_session_id: null } })
-    store.setCurrentThreadId('auto-root')
-    await store.loadThreads()
-    assert.equal(store.currentThread.id, 'auto-root')
-    assert.deepEqual(store.historyThreads.map(item => item.id), ['first'])
-    await store.createThread('agent')
-    await store.loadMoreThreads()
-    assert.deepEqual(store.historyThreads.map(item => item.id), ['created', 'first', 'older'])
-    const { useUserStore } = await server.ssrLoadModule('/src/modules/identity/model/user.js')
-    useUserStore().userId = 'another-user'
-    assert.deepEqual(store.historyThreads, [])
-  } finally { await server.close() }
+  calls.length = 0
+  refreshed = true
+  await store.syncThreadStatuses()
+  assert.deepEqual(calls.map(call => call.slice(1)), [
+    ['normal', 'W/"normal-idle"'],
+    ['pin-boundary', 'W/"pin-boundary-idle"'],
+    ['old-pin', 'W/"old-pin-idle"']
+  ])
+  assert.equal(store.threads.find(thread => thread.id === 'old-pin').yuxi.title, '完成')
+  assert.equal(store.threads.find(thread => thread.id === 'normal').yuxi.tool_approval_mode, 'ask')
+
+  calls.length = 0
+  heldNormal = { started: Promise.withResolvers(), finish: Promise.withResolvers() }
+  const oldRefresh = store.syncThreadStatuses()
+  await heldNormal.started.promise
+  user.token = 'user-b'
+  const newLoad = store.loadThreads()
+  heldNormal.finish.resolve()
+  await Promise.all([oldRefresh, newLoad])
+  assert.deepEqual(calls.filter(([auth]) => auth === 'Bearer user-a').map(call => call[1]), ['normal', 'pin-boundary'])
+  const newCalls = calls.filter(([auth]) => auth === 'Bearer user-b')
+  assert.equal(newCalls.length, 3)
+  assert.ok(newCalls.every(([, , etag]) => etag === undefined))
 })

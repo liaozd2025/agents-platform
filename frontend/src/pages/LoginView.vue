@@ -18,17 +18,11 @@
     <nav class="login-navbar">
       <div class="navbar-content">
         <div class="brand-container" @click="goHome" style="cursor: pointer">
-          <!-- 品牌配置（/api/system/info）就绪前整体不渲染：
-               避免先闪一帧兜底文案（brand-main 样式，与正式的 brand-org 颜色不同）再跳成正式内容。
-               接口失败时 isLoaded 保持 false，品牌位留空而不是显示错误文案。 -->
-          <template v-if="infoStore.isLoaded">
-            <img v-if="brandLogo" :src="brandLogo" alt="logo" class="brand-logo" />
-            <h1 class="brand-text">
-              <span v-if="brandOrgName" class="brand-org">{{ brandOrgName }}</span>
-              <span v-if="brandOrgName && brandName !== brandOrgName" class="brand-separator"></span>
-              <span v-if="brandName !== brandOrgName" class="brand-main">{{ brandName }}</span>
-            </h1>
-          </template>
+          <img v-if="brandLogo" :src="brandLogo" alt="logo" class="brand-logo" />
+          <h1 class="brand-text">
+            <span v-if="brandOrgName" class="brand-org">{{ brandOrgName }}</span>
+            <span v-if="brandName !== brandOrgName" class="brand-main">{{ brandName }}</span>
+          </h1>
         </div>
       </div>
     </nav>
@@ -36,12 +30,20 @@
     <!-- 主要内容区：居中卡片 -->
     <main class="login-main">
       <div class="login-card">
-        <!-- 左侧插画：角色眼睛跟随鼠标，密码框有输入或显示明文时眼珠看向别处 -->
+        <!-- 左侧图片 -->
         <div class="card-side is-image">
-          <MouseEyesCharacter
-            :password-filled="passwordFilled"
-            :password-visible="passwordVisible"
-            :password-focused="passwordFocused"
+          <img
+            v-if="customLoginBg"
+            :src="customLoginBg"
+            alt="登录背景"
+            class="login-bg-image"
+            @error="handleLoginBgError"
+          />
+          <img
+            v-else
+            :src="themeStore.isDark ? darkLoginArtwork : loginArtwork"
+            alt=""
+            class="login-bg-art"
           />
         </div>
 
@@ -51,13 +53,22 @@
             <header class="form-header">
               <!-- 如果是在初始化，显示特定标题 -->
               <h2 v-if="isFirstRun" class="init-title">系统初始化，请创建超级管理员</h2>
-              <p v-else class="welcome-text">欢迎登录</p>
+              <template v-else>
+                <h2 class="welcome-title">欢迎登录</h2>
+                <p class="welcome-subtitle">登录后继续使用 {{ brandName }}</p>
+              </template>
             </header>
 
             <div class="login-content" :class="{ 'is-initializing': isFirstRun }">
               <!-- 初始化管理员表单 -->
               <div v-if="isFirstRun" class="login-form login-form--init">
-                <a-form :model="adminForm" @finish="handleInitialize" layout="vertical">
+                <a-form
+                  :model="adminForm"
+                  layout="vertical"
+                  validate-trigger="submit"
+                  @finish="handleInitialize"
+                  @finish-failed="handleFormInvalid"
+                >
                   <a-form-item
                     label="UID"
                     name="uid"
@@ -137,6 +148,30 @@
                     />
                   </a-form-item>
 
+                  <a-form-item v-if="showAgreementConsent" class="agreement-form-item">
+                    <div class="agreement-row">
+                      <a-checkbox v-model:checked="agreementAccepted">
+                        登录即代表同意
+                        <a
+                          class="agreement-link"
+                          :href="userAgreementUrl"
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          @click.stop
+                          >《用户协议》</a
+                        >
+                        <a
+                          class="agreement-link"
+                          :href="privacyPolicyUrl"
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          @click.stop
+                          >《隐私协议》</a
+                        >
+                      </a-checkbox>
+                    </div>
+                  </a-form-item>
+
                   <a-form-item>
                     <a-button type="primary" html-type="submit" :loading="loading" block
                       >创建管理员账户</a-button
@@ -147,13 +182,19 @@
 
               <!-- 登录表单 -->
               <div v-else class="login-form">
-                <a-form :model="loginForm" @finish="handleLogin" layout="vertical">
+                <a-form
+                  :model="loginForm"
+                  layout="vertical"
+                  validate-trigger="submit"
+                  @finish="handleLogin"
+                  @finish-failed="handleFormInvalid"
+                >
                   <a-form-item
                     label="登录账号"
                     name="loginId"
-                    :rules="[{ required: true, message: '请输入登录账号' }]"
+                    :rules="[{ required: true, message: '请输入UID或手机号' }]"
                   >
-                    <a-input v-model:value="loginForm.loginId" placeholder="请输入登录账号">
+                    <a-input v-model:value="loginForm.loginId" placeholder="UID或手机号">
                       <template #prefix>
                         <user-icon size="18" />
                       </template>
@@ -165,25 +206,33 @@
                     name="password"
                     :rules="[{ required: true, message: '请输入密码' }]"
                   >
-                    <a-input-password
-                      v-model:value="loginForm.password"
-                      v-model:visible="passwordVisible"
-                      @focus="passwordFocused = true"
-                      @blur="passwordFocused = false"
-                    >
+                    <a-input-password v-model:value="loginForm.password">
                       <template #prefix>
                         <lock-icon size="18" />
                       </template>
                     </a-input-password>
                   </a-form-item>
 
-                  <a-form-item class="agreement-form-item">
+                  <a-form-item v-if="showAgreementConsent" class="agreement-form-item">
                     <div class="agreement-row">
-                      <a-checkbox
-                        v-model:checked="rememberLogin"
-                        @change="handleRememberLoginChange"
-                      >
-                        保持登录 30 天
+                      <a-checkbox v-model:checked="agreementAccepted">
+                        登录即代表同意
+                        <a
+                          class="agreement-link"
+                          :href="userAgreementUrl"
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          @click.stop
+                          >《用户协议》</a
+                        >
+                        <a
+                          class="agreement-link"
+                          :href="privacyPolicyUrl"
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          @click.stop
+                          >《隐私协议》</a
+                        >
                       </a-checkbox>
                     </div>
                   </a-form-item>
@@ -230,11 +279,6 @@
                   </div>
                 </div>
               </div>
-
-              <!-- 错误提示 -->
-              <div v-if="errorMessage" class="error-message">
-                {{ errorMessage }}
-              </div>
             </div>
           </div>
         </div>
@@ -243,73 +287,77 @@
 
     <!-- 页面底部：版权信息等 -->
     <footer class="page-footer">
+      <div class="footer-links">
+        <a href="https://github.com/xerrors" target="_blank">联系我们</a>
+        <span class="divider">|</span>
+        <a href="https://github.com/xerrors/Yuxi" target="_blank">使用帮助</a>
+      </div>
       <div class="copyright">
-        &copy; {{ new Date().getFullYear() }} {{ brandShortName }}. All Rights Reserved.
+        &copy; {{ new Date().getFullYear() }} {{ brandName }}. All Rights Reserved.
       </div>
     </footer>
   </div>
 </template>
 
 <script setup>
-import { ref, reactive, onMounted, onUnmounted, computed } from 'vue'
+import { ref, reactive, onMounted, onUnmounted, computed, watch } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
-import { useUserStore } from '@/modules/identity/model/user.js'
-import { useInfoStore } from '@/modules/settings/model/info.js'
-import { useAgentStore } from '@/modules/agents/model/agent.js'
+import { useUserStore } from '@/modules/identity/model/user'
+import { useInfoStore } from '@/modules/settings/model/info'
+import { useAgentStore } from '@/modules/agents/model/agent'
 import { message } from 'ant-design-vue'
-import { healthApi } from '@/apis/system_api.js'
-import { authApi } from '@/apis/auth_api.js'
+import { healthApi } from '@/apis/system_api'
+import { authApi } from '@/apis/auth_api'
 import {
   User as UserIcon,
   Lock as LockIcon,
   Key as KeyIcon,
   AlertCircle as ExclamationCircleIcon
 } from '@lucide/vue'
-import { tryAutoStartOIDC, sanitizeRedirect } from '@/modules/identity/model/oidcAutoStart.js'
-import { MIN_PASSWORD_LENGTH } from '@/modules/identity/model/passwordValidation.js'
-import {
-  saveRememberedLogin,
-  loadRememberedLogin,
-  clearRememberedLogin
-} from '@/shared/lib/rememberedLogin.js'
-import MouseEyesCharacter from '@/shared/ui/MouseEyesCharacter.vue'
+import { tryAutoStartOIDC, sanitizeRedirect } from '@/modules/identity/model/oidcAutoStart'
+import { MIN_PASSWORD_LENGTH } from '@/modules/identity/model/passwordValidation'
+import { useThemeStore } from '@/shared/model/theme'
+import loginArtwork from '@/assets/login-great-wall.webp'
+import darkLoginArtwork from '@/assets/login-great-wall-dark.webp'
 
 const router = useRouter()
 const route = useRoute()
 const userStore = useUserStore()
 const infoStore = useInfoStore()
 const agentStore = useAgentStore()
+const themeStore = useThemeStore()
 
-// 品牌展示数据
+// 历史默认图片不再随包提供；若部署者沿用同一路径配置图片，仍优先显示该图片。
+const STOCK_LOGIN_BG = '/login-bg.jpg'
+const legacyLoginBgMissing = ref(false)
+watch(() => infoStore.branding.login_bg, () => { legacyLoginBgMissing.value = false })
+const customLoginBg = computed(() => {
+  const value = infoStore.branding.login_bg?.trim() || ''
+  if (value === STOCK_LOGIN_BG && legacyLoginBgMissing.value) return ''
+  return value
+})
+const handleLoginBgError = () => {
+  if (customLoginBg.value === STOCK_LOGIN_BG) legacyLoginBgMissing.value = true
+}
 const brandLogo = computed(() => {
-  return infoStore.organization?.logo || ''
+  return infoStore.branding.logo || ''
 })
-const brandOrgName = computed(() => {
-  return infoStore.organization?.name?.trim() || ''
+const brandOrgName = computed(() => infoStore.organization?.name?.trim() || '')
+const brandName = computed(() => infoStore.branding.name?.trim() || 'Yuxi')
+const userAgreementUrl = computed(() => {
+  return infoStore.footer?.user_agreement_url?.trim() || ''
 })
-const brandName = computed(() => {
-  const orgName = brandOrgName.value
-  // 兜底用产品名「智能体平台」，不要用内部代号 Yuxi（品牌配置接口未返回时用户会看到它）
-  const brandNameRaw = infoStore.branding?.name?.trim() || '智能体平台'
+const privacyPolicyUrl = computed(() => {
+  return infoStore.footer?.privacy_policy_url?.trim() || ''
+})
+const showAgreementConsent = computed(() => {
+  return Boolean(userAgreementUrl.value && privacyPolicyUrl.value)
+})
 
-  if (orgName && brandNameRaw && orgName !== brandNameRaw) {
-    return brandNameRaw
-  }
-
-  return orgName || brandNameRaw
-})
-// 页脚版权用组织简称（配置 organization.short_name），窄幅页脚放全称会过长，未配置简称时退回品牌名
-const brandShortName = computed(() => {
-  return infoStore.organization?.short_name?.trim() || brandName.value
-})
 // 状态
 const isFirstRun = ref(false)
 const loading = ref(false)
-const errorMessage = ref('')
-// 该勾选同时控制两件事（同一个「保持登录」语义，避免再引入一个复选框）：
-// 1) 登录令牌跨浏览器会话保留（写 localStorage 而非 sessionStorage）；后端令牌有效期固定为 30 天。
-// 2) 登录成功后把账号与密码保存到本地，下次进入登录页自动回填。
-const rememberLogin = ref(false)
+const agreementAccepted = ref(false)
 const serverStatus = ref('loading')
 const serverError = ref('')
 const healthChecking = ref(false)
@@ -331,14 +379,6 @@ const loginForm = reactive({
   password: ''
 })
 
-// 密码框的展示状态，透传给左侧插画：
-// 密码框有内容（输入中或已切明文）时眼珠看向别处，失焦或清空后恢复跟随鼠标
-const passwordFilled = computed(() => loginForm.password.length > 0)
-// 由 antd InputPassword 的 visible 双向绑定驱动，用户点击输入框右侧小眼睛时切换
-const passwordVisible = ref(false)
-// 聚焦状态只用于插画的表现（输入中才「看别处」），不参与任何校验逻辑
-const passwordFocused = ref(false)
-
 // 管理员初始化表单
 const adminForm = reactive({
   uid: '', // 改为直接输入uid
@@ -349,18 +389,6 @@ const adminForm = reactive({
 
 const goHome = () => {
   router.push('/')
-}
-
-/**
- * 勾选框变化处理：取消勾选时立即清除已保存的凭据。
- * 勾选状态是「是否记住密码」的唯一开关，必须即时生效——否则用户取消勾选后，
- * 下次进入登录页仍会被自动填入密码，与用户的显式选择相矛盾。
- * @param {object} event antd Checkbox 的 change 事件，checked 为当前勾选状态
- */
-const handleRememberLoginChange = (event) => {
-  if (!event.target.checked) {
-    clearRememberedLogin()
-  }
 }
 
 // 清理倒计时器
@@ -382,7 +410,6 @@ const startLockCountdown = (remainingSeconds) => {
     if (lockRemainingTime.value <= 0) {
       clearLockCountdown()
       isLocked.value = false
-      errorMessage.value = ''
     }
   }, 1000)
 }
@@ -416,6 +443,29 @@ const validateConfirmPassword = async (rule, value) => {
   }
 }
 
+const showLoginError = (content) => {
+  const text = typeof content === 'string' ? content.trim() : ''
+  if (text) {
+    message.error(text)
+  }
+}
+
+const handleFormInvalid = ({ errorFields } = {}) => {
+  const errors = [
+    ...new Set((errorFields || []).flatMap((field) => field.errors || []).filter(Boolean))
+  ]
+  showLoginError(errors.join('；') || '请检查输入内容')
+}
+
+const ensureAgreementAccepted = () => {
+  if (!showAgreementConsent.value || agreementAccepted.value) {
+    return true
+  }
+
+  message.warning('请先阅读并同意《用户协议》《隐私协议》')
+  return false
+}
+
 // 处理登录
 const handleLogin = async () => {
   // 如果当前被锁定，不允许登录
@@ -424,28 +474,18 @@ const handleLogin = async () => {
     return
   }
 
+  if (!ensureAgreementAccepted()) {
+    return
+  }
+
   try {
     loading.value = true
-    errorMessage.value = ''
     clearLockCountdown()
 
     await userStore.login({
       loginId: loginForm.loginId,
-      password: loginForm.password,
-      rememberLogin: rememberLogin.value
+      password: loginForm.password
     })
-
-    // 登录成功后才落地凭据，失败时不保存，避免错误密码被记住并在下次回填。
-    // 勾选 → 保存账号与密码供下次登录回填；未勾选 → 清掉上一次的残留，保证勾选状态与行为一致。
-    if (rememberLogin.value) {
-      // 浏览器禁用站点数据或存储配额耗尽时写入会失败：登录本身仍然成功，
-      // 但必须让用户知道密码没被记住，不能把「未记住」表现为静默成功
-      if (!saveRememberedLogin(loginForm.loginId, loginForm.password)) {
-        message.warning('未能记住本次登录密码，请检查浏览器是否允许本站保存数据')
-      }
-    } else {
-      clearRememberedLogin()
-    }
 
     message.success('登录成功')
 
@@ -491,12 +531,12 @@ const handleLogin = async () => {
 
       if (remainingTime > 0) {
         startLockCountdown(remainingTime)
-        errorMessage.value = `由于多次登录失败，账户已被锁定 ${formatTime(remainingTime)}`
+        showLoginError(`由于多次登录失败，账户已被锁定 ${formatTime(remainingTime)}`)
       } else {
-        errorMessage.value = error.message || '账户被锁定，请稍后再试'
+        showLoginError(error.message || '账户被锁定，请稍后再试')
       }
     } else {
-      errorMessage.value = error.message || '登录失败，请检查用户名和密码'
+      showLoginError(error.message || '登录失败，请检查用户名和密码')
     }
   } finally {
     loading.value = false
@@ -505,9 +545,12 @@ const handleLogin = async () => {
 
 // 处理 OIDC 登录
 const handleOIDCLogin = async () => {
+  if (!ensureAgreementAccepted()) {
+    return
+  }
+
   try {
     oidcLoading.value = true
-    errorMessage.value = ''
 
     // 获取 OIDC 登录 URL
     const response = await authApi.getOIDCLoginUrl()
@@ -516,18 +559,15 @@ const handleOIDCLogin = async () => {
       const redirectPath =
         sessionStorage.getItem('redirect') || router.currentRoute.value.query.redirect || '/'
       sessionStorage.setItem('oidc_redirect', redirectPath)
-      // 记录“保持登录 30 天”的勾选状态，供 OIDC 回调（OIDCCallbackView）决定令牌写 localStorage 还是 sessionStorage。
-      // 必须用 sessionStorage：它跟随当前标签页，跨站往返 IdP 后仍可读；localStorage 会跨标签页串味。
-      sessionStorage.setItem('oidc_remember_login', String(rememberLogin.value))
 
       // 跳转到 OIDC Provider
       window.location.href = response.login_url
     } else {
-      errorMessage.value = '获取 OIDC 登录地址失败'
+      showLoginError('获取 OIDC 登录地址失败')
     }
   } catch (error) {
     console.error('OIDC 登录失败:', error)
-    errorMessage.value = error.message || 'OIDC 登录失败，请重试'
+    showLoginError(error.message || 'OIDC 登录失败，请重试')
   } finally {
     oidcLoading.value = false
   }
@@ -554,12 +594,15 @@ const checkOIDCConfig = async () => {
 
 // 处理初始化管理员
 const handleInitialize = async () => {
+  if (!ensureAgreementAccepted()) {
+    return
+  }
+
   try {
     loading.value = true
-    errorMessage.value = ''
 
     if (adminForm.password !== adminForm.confirmPassword) {
-      errorMessage.value = '两次输入的密码不一致'
+      showLoginError('两次输入的密码不一致')
       return
     }
 
@@ -573,7 +616,7 @@ const handleInitialize = async () => {
     router.push('/')
   } catch (error) {
     console.error('初始化失败:', error)
-    errorMessage.value = error.message || '初始化失败，请重试'
+    showLoginError(error.message || '初始化失败，请重试')
   } finally {
     loading.value = false
   }
@@ -587,7 +630,7 @@ const checkFirstRunStatus = async () => {
     isFirstRun.value = isFirst
   } catch (error) {
     console.error('检查首次运行状态失败:', error)
-    errorMessage.value = '系统出错，请稍后重试'
+    showLoginError('系统出错，请稍后重试')
   } finally {
     loading.value = false
   }
@@ -621,20 +664,9 @@ onMounted(async () => {
     return
   }
 
-  // 回填「记住密码」保存的账号与密码。放在信息接口请求之前，尽量缩短表单从空到有值的可见时间。
-  // 有已保存凭据即说明用户上次勾选了记住密码，勾选框同步为选中，保证显示与实际行为一致。
-  const rememberedLogin = loadRememberedLogin()
-  if (rememberedLogin) {
-    loginForm.loginId = rememberedLogin.loginId
-    loginForm.password = rememberedLogin.password
-    rememberLogin.value = true
-  }
-
-  await infoStore.loadInfoConfig()
-
   // 显示 OIDC 认证失败的错误信息（由后端重定向携带）
   if (route.query.oidc_error) {
-    errorMessage.value = String(route.query.oidc_error)
+    showLoginError(String(route.query.oidc_error))
   }
 
   // 首先检查服务器健康状态
@@ -670,9 +702,12 @@ onUnmounted(() => {
   position: relative;
   display: flex;
   flex-direction: column;
-  /* 使用无纹理的浅蓝灰纯色，和白色登录卡片形成清晰层次。 */
-  /* 登录页使用品牌园区图铺满视口，cover 保持比例并适配不同屏幕。 */
-  background: #dceeff url('/login-page-background.png') center center / cover no-repeat;
+  background-color: var(--gray-10);
+  background-image: radial-gradient(
+    color-mix(in srgb, var(--gray-300) 40%, transparent) 0.7px,
+    transparent 0.8px
+  );
+  background-size: 28px 28px;
 
   &.has-alert {
     padding-top: 60px;
@@ -699,6 +734,11 @@ onUnmounted(() => {
       display: flex;
       align-items: center;
       gap: 12px;
+
+      /* 可点击返回首页：hover 仅加深品牌文字，不做位移 */
+      &:hover .brand-main {
+        color: var(--gray-900);
+      }
     }
   }
 }
@@ -717,17 +757,10 @@ onUnmounted(() => {
     font-weight: 600;
   }
 
-  .brand-separator {
-    width: 4px;
-    height: 4px;
-    background-color: var(--gray-400);
-    border-radius: 50%;
-    font-weight: 600;
-  }
-
   .brand-main {
-    color: var(--main-color);
+    color: var(--gray-700);
     font-weight: 600;
+    transition: color 0.2s ease;
   }
 }
 
@@ -764,12 +797,15 @@ onUnmounted(() => {
 
 .login-card {
   width: 900px;
-  max-width: 95vw;
   height: 560px;
-  /* 子区域负责各自的底色，卡片本身透明才能让表单层透出页面背景。 */
-  background: transparent;
+  flex: 0 0 auto;
+  background: var(--gray-0);
   border-radius: 16px;
-  box-shadow: 0 0px 40px var(--shadow-1);
+  border: 1px solid var(--border-surface);
+  /* 独立悬浮卡片的极轻环境光，压暗主题下 token 自动减弱 */
+  box-shadow:
+    0 1px 2px var(--shadow-1),
+    0 12px 32px -16px var(--shadow-2);
   display: flex;
   overflow: hidden;
 }
@@ -778,10 +814,25 @@ onUnmounted(() => {
   position: relative;
 }
 
-/* Image Side：背景与插画全部由 MouseEyesCharacter 铺满，这里只负责占位与裁切 */
+/* Image Side */
 .card-side.is-image {
   flex: 1.4;
+  background-color: var(--gray-0);
+  border-right: 1px solid var(--border-surface);
   overflow: hidden;
+
+  .login-bg-image,
+  .login-bg-art {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+
+  .login-bg-art {
+    pointer-events: none;
+  }
 }
 
 /* Form Side */
@@ -791,10 +842,6 @@ onUnmounted(() => {
   align-items: center;
   justify-content: center;
   padding: 40px;
-  /* 半透明表单层保留文字可读性，同时透出整屏背景图。 */
-  background: rgba(255, 255, 255, 0.78);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
 }
 
 .form-wrapper {
@@ -807,13 +854,18 @@ onUnmounted(() => {
 
 .form-header {
   text-align: left;
-  .welcome-text {
-    font-size: 14px;
+  .welcome-title {
+    margin: 0;
+    font-size: 20px;
     font-weight: 600;
+    color: var(--gray-900);
+    line-height: 1.4;
+  }
+  .welcome-subtitle {
+    margin: 6px 0 0;
+    font-size: 13px;
     color: var(--gray-500);
-    margin-bottom: 4px;
-    text-transform: uppercase;
-    letter-spacing: 1px;
+    line-height: 1.6;
   }
   .init-title {
     font-size: 18px;
@@ -825,8 +877,13 @@ onUnmounted(() => {
 }
 
 .login-form {
+  /* 校验文案由 Message 展示，避免表单项说明撑开固定高度的卡片。 */
+  :deep(.ant-form-item-explain) {
+    display: none !important;
+  }
+
   :deep(.ant-input-affix-wrapper) {
-    padding: 10px 12px;
+    padding: 10px 14px;
     border-radius: 8px;
   }
   :deep(.ant-btn) {
@@ -834,9 +891,21 @@ onUnmounted(() => {
     font-size: 16px;
     border-radius: 8px;
   }
+  :deep(.ant-input) {
+    caret-color: var(--main-color);
+  }
   :deep(.ant-input-prefix) {
     margin-right: 8px;
-    color: var(--gray-500);
+    color: var(--gray-400);
+    transition: color 0.2s ease;
+  }
+  /* 聚焦时前缀图标随主色点亮，标示当前输入位置 */
+  :deep(.ant-input-affix-wrapper-focused .ant-input-prefix),
+  :deep(.ant-input-affix-wrapper:focus-within .ant-input-prefix) {
+    color: var(--main-color);
+  }
+  :deep(.ant-form-item-label > label) {
+    font-weight: 500;
   }
 }
 
@@ -847,30 +916,27 @@ onUnmounted(() => {
 .third-party-login {
   margin-top: 16px;
   .divider {
-    position: relative;
-    text-align: center;
+    display: flex;
+    align-items: center;
+    gap: 12px;
     margin: 24px 0 16px;
     &::before,
     &::after {
       content: '';
-      position: absolute;
-      top: 50%;
-      width: 30%;
+      flex: 1;
       height: 1px;
-      background-color: var(--gray-200);
     }
+    /* 两端渐隐的分割线，比硬截断更柔和 */
     &::before {
-      left: 0;
+      background: linear-gradient(to right, transparent, var(--gray-200));
     }
     &::after {
-      right: 0;
+      background: linear-gradient(to right, var(--gray-200), transparent);
     }
     span {
-      display: inline-block;
-      padding: 0 8px;
-      background-color: var(--gray-0);
       color: var(--gray-400);
       font-size: 12px;
+      white-space: nowrap;
     }
   }
 
@@ -927,30 +993,55 @@ onUnmounted(() => {
 
 .agreement-link {
   color: var(--main-color);
+  text-underline-offset: 3px;
+  transition: color 0.2s ease;
 
   &:hover {
+    color: var(--main-800);
     text-decoration: underline;
   }
-}
 
-.error-message {
-  margin-top: 16px;
-  padding: 10px 12px;
-  background-color: var(--color-error-50);
-  /* 原写法 color-mix(in srgb, var(--color-error-500) 25%, transparent) 需要 Chrome 111+，
-     低版本浏览器会让整条 border 声明失效（边框直接消失），故固定为等价的 rgba：
-     --color-error-500 = #ff4d4f，25% 不透明度叠加 transparent。 */
-  border: 1px solid rgba(255, 77, 79, 0.25);
-  border-radius: 6px;
-  color: var(--color-error-700);
-  font-size: 13px;
-  text-align: center;
+  &:focus-visible {
+    outline: 2px solid var(--main-color);
+    outline-offset: 2px;
+    border-radius: 2px;
+  }
 }
 
 /* Page Footer */
 .page-footer {
   padding: 24px;
   text-align: center;
+}
+
+.footer-links {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 16px;
+  margin-bottom: 8px;
+
+  a {
+    color: var(--gray-500);
+    font-size: 13px;
+    text-underline-offset: 3px;
+    transition: color 0.2s ease;
+
+    &:hover {
+      color: var(--main-color);
+    }
+
+    &:focus-visible {
+      outline: 2px solid var(--main-color);
+      outline-offset: 2px;
+      border-radius: 2px;
+    }
+  }
+
+  .divider {
+    color: var(--gray-300);
+    font-size: 12px;
+  }
 }
 
 .copyright {
@@ -1002,8 +1093,7 @@ onUnmounted(() => {
 
       &:hover {
         color: var(--gray-0);
-        /* 同 .error-message：color-mix() 需 Chrome 111+，低版本会丢掉这条背景色，改为等价 rgba */
-        background-color: rgba(255, 255, 255, 0.1);
+        background-color: color-mix(in srgb, var(--gray-0) 10%, transparent);
       }
     }
   }
@@ -1027,9 +1117,6 @@ onUnmounted(() => {
 
   .login-card {
     flex-direction: column;
-    height: auto;
-    max-height: none;
-    width: 100%;
     margin-top: 20px;
   }
 

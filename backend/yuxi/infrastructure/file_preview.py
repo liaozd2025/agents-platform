@@ -51,6 +51,7 @@ _TEXT_EXTENSIONS = frozenset(
     }
 )
 _IMAGE_EXTENSIONS = frozenset({".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".svg"})
+_OFFICE_EXTENSIONS = frozenset({".docx", ".pptx", ".xlsx", ".xls"})
 _BINARY_SIGNATURES = (
     b"\x7fELF",
     b"MZ",
@@ -68,24 +69,17 @@ _BINARY_SIGNATURES = (
 
 def prepare_file_preview(path: str, raw_content: bytes) -> PreviewResult:
     """把文件字节准备为文本或二进制预览结果。"""
-    if PurePosixPath(path).suffix.lower() in {".xls", ".xlsx"}:
-        if len(raw_content) > MAX_FILE_PREVIEW_BYTES:
-            return preview_too_large()
-        from yuxi.infrastructure.spreadsheet_preview import preview_spreadsheet
-
-        workbook = preview_spreadsheet(PurePosixPath(path).suffix.lower(), raw_content)
-        if "error" in workbook:
-            return _unsupported_preview(workbook["error"])
-        return PreviewResult(content=workbook, preview_type="spreadsheet", supported=True)
-
+    filename = PurePosixPath(path).name or "preview"
     preview_type, supported, message = detect_preview_type(path, raw_content)
-    if preview_type in {"image", "pdf"}:
+    if preview_type in {"image", "pdf", "office", "audio", "video"}:
+        # Office 只交给文档解析器，避免内容嗅探把附件识别为其他类型。
+        media_type = detect_media_type(filename) if preview_type == "office" else detect_media_type(path, raw_content)
         return PreviewResult(
             content=raw_content,
             preview_type=preview_type,
             supported=True,
-            media_type=detect_media_type(path, raw_content),
-            filename=PurePosixPath(path).name or "preview",
+            media_type=media_type,
+            filename=filename,
         )
     if not supported:
         return _unsupported_preview(message)
@@ -95,22 +89,27 @@ def prepare_file_preview(path: str, raw_content: bytes) -> PreviewResult:
     except UnicodeDecodeError:
         return _unsupported_preview("当前文件不是 UTF-8 文本，暂不支持预览")
 
-    truncated = len(content) > MAX_TEXT_PREVIEW_CHARS
+    # HTML 按完整文档渲染，截断 head 内的样式可能使正文全部丢失。
+    limit = None if preview_type == "html" else MAX_TEXT_PREVIEW_CHARS
+    truncated = limit is not None and len(content) > limit
     if truncated:
-        content = content[:MAX_TEXT_PREVIEW_CHARS]
+        content = content[:limit]
     return PreviewResult(
         content=content,
         preview_type=preview_type,
         supported=True,
         message=message,
         truncated=truncated,
-        limit=MAX_TEXT_PREVIEW_CHARS,
+        limit=limit,
     )
 
 
 def detect_preview_type(path: str, raw_content: bytes) -> tuple[str, bool, str | None]:
     """判断文件可用的展示类型与不支持原因。"""
     suffix = PurePosixPath(path).suffix.lower()
+    if suffix in _OFFICE_EXTENSIONS:
+        return "office", True, None
+
     mime_type, _encoding = mimetypes.guess_type(path)
     head = raw_content[:_PREVIEW_HEAD_BYTES]
 
@@ -124,6 +123,9 @@ def detect_preview_type(path: str, raw_content: bytes) -> tuple[str, bool, str |
         return "html", True, None
     if suffix in _TEXT_EXTENSIONS:
         return "text", True, None
+    media_type = detect_media_type(path, raw_content)
+    if media_type.startswith(("audio/", "video/")):
+        return media_type.split("/", 1)[0], True, None
     if b"\x00" in head:
         return "unsupported", False, "当前文件是二进制文件，暂不支持预览"
     if any(head.startswith(signature) for signature in _BINARY_SIGNATURES):

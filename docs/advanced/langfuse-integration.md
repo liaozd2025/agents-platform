@@ -16,7 +16,7 @@ Yuxi 会把本地运行信息映射到 Langfuse：
 | 一段执行 `run_id` | Run Observation | 查看该执行段的模型、工具、耗时和错误 |
 | `agent_id`、operation 等 | metadata / tags | 按智能体和调用类型筛选 |
 
-对话中的助手消息支持点赞或点踩，反馈保存在 PostgreSQL。平台超级管理员可从[集中反馈](./agent-feedback.md)打开反馈所属 Turn 的 Trace 复盘。
+对话中的助手消息支持点赞或点踩，反馈保存在 PostgreSQL。具备 `dashboard:view` 的产品用户可从[集中反馈](./agent-feedback.md)打开反馈所属 Turn 的 Trace 复盘。
 
 ## 配置
 
@@ -50,7 +50,7 @@ docker compose up -d --force-recreate api worker
 4. 核对 trace 中的模型调用、工具调用、metadata 和耗时。
 5. 对助手消息提交一次测试反馈，在 Dashboard 的智能体反馈中打开详情，再打开本轮 Langfuse Trace。
 
-超级管理员可以在自身会话的调试面板中选择 Turn，打开整轮 Langfuse Trace。集中反馈入口按反馈记录定位所属 Turn，允许管理员复盘其他用户的反馈；原会话、文件与操作权限仍由各自接口执行。两个跳转接口只接受超级管理员产品 JWT，拒绝所有 API Key。Langfuse 项目的访问权限由 Langfuse 执行。
+超级管理员可以在自身会话的调试面板打开整轮 Trace。具备 `dashboard:view` 的产品用户可以通过集中反馈记录定位该轮 Trace。两个入口均拒绝 API Key。原会话、文件和操作权限由各自接口执行，Langfuse 校验目标项目的访问权限。
 
 配置 Langfuse 的 Run 在模型执行前固化 Trace 关联，失败、取消或中断且没有最终输出时仍可跳转。同一 Turn 的恢复段共用 Trace；跳转只读取本轮持久关联。缺少 Trace、Langfuse 未配置或 URL 来源校验失败时，页面提示不可用。
 

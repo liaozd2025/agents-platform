@@ -9,7 +9,8 @@ from yuxi.infrastructure.observability.logging import logger
 from yuxi.modules.identity.models import User
 from yuxi.modules.identity.permissions.authorization import AuthorizationContext
 from yuxi.modules.knowledge.graphs.service import KnowledgeGraphService
-from yuxi.modules.knowledge.runtime import knowledge_base
+from yuxi.modules.knowledge.services import access as knowledge_access
+from yuxi.modules.knowledge.services import bases as knowledge_bases
 from yuxi.shared.errors import DomainError
 
 graph = APIRouter(prefix="/graph", tags=["graph"])
@@ -21,7 +22,7 @@ async def get_graphs(
 ):
     """获取支持图谱能力的 Milvus 知识库列表"""
     try:
-        knowledge_bases = await knowledge_base.get_knowledge_bases_by_uid(authorization.user.uid)
+        knowledge_bases = await knowledge_access.get_knowledge_bases_by_uid(authorization.user.uid)
         graphs = []
         for kb in knowledge_bases:
             if kb.kb_type.lower() != "milvus":
@@ -58,7 +59,7 @@ async def get_subgraph(
 ):
     """查询 Milvus 知识库图谱子图"""
     try:
-        logger.info(f"Querying subgraph - kb_id: {kb_id}, label: {node_label}")
+        logger.info("Querying subgraph kb_id={}", kb_id)
         service = await _get_graph_service(kb_id)
         result_data = await service.query_nodes(
             keyword=node_label,
@@ -111,7 +112,7 @@ async def get_graph_stats(
 
 async def _get_graph_service(kb_id: str) -> KnowledgeGraphService:
     """加载 Milvus 知识库的图谱服务；类型不符按不存在处理。"""
-    kb_info = await knowledge_base.get_knowledge_base_info(kb_id)
+    kb_info = await knowledge_bases.get_knowledge_base_info(kb_id)
     if not kb_info:
         raise HTTPException(status_code=404, detail="Knowledge base not found")
 

@@ -68,7 +68,7 @@ async def test_aquery_removes_nul_from_provider_result(monkeypatch, tmp_path):
         "get_kb_config",
         AsyncMock(return_value=SimpleNamespace(kb_type="milvus")),
     )
-    monkeypatch.setattr(manager, "_get_or_create_kb_instance", AsyncMock(return_value=fake_kb))
+    monkeypatch.setattr(manager, "get_executor_for_type", AsyncMock(return_value=fake_kb))
 
     result = await manager.aquery("hello", "kb_1")
 
@@ -103,7 +103,7 @@ async def test_retrieve_uses_cached_config_without_postgres(monkeypatch, tmp_pat
         "yuxi.modules.knowledge.repositories.bases.KnowledgeBaseRepository.get_by_kb_id",
         fail_postgres,
     )
-    monkeypatch.setattr(manager, "_get_or_create_kb_instance", AsyncMock(return_value=fake_kb))
+    monkeypatch.setattr(manager, "get_executor_for_type", AsyncMock(return_value=fake_kb))
 
     result = await manager.retrieve("kb_1", "hello", top_k=2)
 
@@ -140,7 +140,7 @@ async def test_retrieve_removes_nul_from_shared_provider_result(monkeypatch, tmp
             }
         ),
     )
-    monkeypatch.setattr(manager, "_get_or_create_kb_instance", AsyncMock(return_value=fake_kb))
+    monkeypatch.setattr(manager, "get_executor_for_type", AsyncMock(return_value=fake_kb))
 
     result = await manager.retrieve("kb_1", "hello")
 
@@ -185,7 +185,7 @@ async def test_retrieve_falls_back_to_postgres_and_populates_cache(monkeypatch, 
         "yuxi.modules.knowledge.repositories.bases.KnowledgeBaseRepository.get_by_kb_id",
         fake_get_by_kb_id,
     )
-    monkeypatch.setattr(manager, "_get_or_create_kb_instance", AsyncMock(return_value=fake_kb))
+    monkeypatch.setattr(manager, "get_executor_for_type", AsyncMock(return_value=fake_kb))
 
     result = await manager.retrieve("kb_1", "hello")
 
@@ -229,7 +229,7 @@ async def test_cache_miss_rechecks_snapshot_after_acquiring_lock(monkeypatch, tm
         "yuxi.modules.knowledge.repositories.bases.KnowledgeBaseRepository.get_by_kb_id",
         fail_postgres,
     )
-    monkeypatch.setattr(manager, "_get_or_create_kb_instance", AsyncMock(return_value=fake_kb))
+    monkeypatch.setattr(manager, "get_executor_for_type", AsyncMock(return_value=fake_kb))
 
     config = await manager.get_kb_config("kb_1")
 
@@ -265,7 +265,7 @@ async def test_cache_lock_connection_failure_reads_postgres_without_refill(monke
         "yuxi.modules.knowledge.repositories.bases.KnowledgeBaseRepository.get_by_kb_id",
         fake_get_by_kb_id,
     )
-    monkeypatch.setattr(manager, "_get_or_create_kb_instance", AsyncMock(return_value=fake_kb))
+    monkeypatch.setattr(manager, "get_executor_for_type", AsyncMock(return_value=fake_kb))
 
     config = await manager.get_kb_config("kb_1")
 
@@ -298,7 +298,7 @@ async def test_retrieve_refreshes_runtime_config_on_each_call(monkeypatch, tmp_p
         return snapshots.pop(0)
 
     monkeypatch.setattr("yuxi.modules.knowledge.manager.get_cached_kb_config", fake_get_cached)
-    monkeypatch.setattr(manager, "_get_or_create_kb_instance", AsyncMock(return_value=fake_kb))
+    monkeypatch.setattr(manager, "get_executor_for_type", AsyncMock(return_value=fake_kb))
 
     await manager.retrieve("kb_1", "first")
     await manager.retrieve("kb_1", "second")

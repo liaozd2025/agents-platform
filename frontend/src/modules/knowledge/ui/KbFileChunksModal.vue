@@ -41,12 +41,10 @@
 
     <div class="modal-content">
       <section v-if="chunks.length > 0" class="chunks-container" aria-label="检索片段列表">
-        <button
+        <article
           v-for="(chunk, index) in chunks"
           :key="getChunkKey(chunk, index)"
           class="chunk-item"
-          type="button"
-          @click="openChunkDetail(chunk)"
         >
           <header class="chunk-header">
             <div class="chunk-heading">
@@ -54,10 +52,7 @@
               <span class="chunk-label">片段</span>
             </div>
 
-            <div
-              v-if="hasScore(chunk.score) || hasScore(chunk.rerank_score) || getLineRange(chunk)"
-              class="chunk-meta"
-            >
+            <div class="chunk-meta">
               <span v-if="hasScore(chunk.score)" class="metric">
                 <span class="metric-label">相似度</span>
                 <strong class="metric-value">{{ formatScore(chunk.score) }}</strong>
@@ -69,6 +64,14 @@
               <span v-if="getLineRange(chunk)" class="chunk-location">{{
                 getLineRange(chunk)
               }}</span>
+              <button
+                v-if="fileGroup?.kb_id && fileGroup?.file_id && chunk.supports_document_read"
+                type="button"
+                class="open-document-btn"
+                @click="$emit('open-document', chunk)"
+              >
+                <BookOpen :size="14" aria-hidden="true" />查看原文
+              </button>
             </div>
           </header>
 
@@ -81,7 +84,7 @@
             />
             <div v-else class="empty-text">暂无内容</div>
           </div>
-        </button>
+        </article>
       </section>
 
       <div v-else class="empty-state" role="status">
@@ -89,16 +92,13 @@
         <span>暂无可展示的文档片段</span>
       </div>
     </div>
-
-    <KbChunkDetailModal v-model:open="chunkDetailVisible" :chunk="selectedChunk" />
   </a-modal>
 </template>
 
 <script setup>
-import { computed, ref, useId } from 'vue'
-import { FileText, X } from '@lucide/vue'
+import { computed, useId } from 'vue'
+import { BookOpen, FileText, X } from '@lucide/vue'
 import MarkdownPreview from '@/modules/workspace/ui/MarkdownPreview.vue'
-import KbChunkDetailModal from './KbChunkDetailModal.vue'
 
 const props = defineProps({
   open: {
@@ -111,10 +111,8 @@ const props = defineProps({
   }
 })
 
-const emit = defineEmits(['update:open'])
+const emit = defineEmits(['update:open', 'open-document'])
 const titleId = useId()
-const chunkDetailVisible = ref(false)
-const selectedChunk = ref(null)
 
 const visible = computed({
   get: () => props.open,
@@ -129,11 +127,6 @@ const getChunkKey = (chunk, index) => {
   if (chunk?.metadata?.chunk_id) return `${chunk.metadata.chunk_id}-${index}`
   if (chunk?.id) return `${chunk.id}-${index}`
   return `chunk-${index}`
-}
-
-const openChunkDetail = (chunk) => {
-  selectedChunk.value = chunk
-  chunkDetailVisible.value = true
 }
 
 const hasScore = (value) => typeof value === 'number' && Number.isFinite(value)
@@ -279,20 +272,6 @@ const getLineRange = (chunk) => {
 }
 
 .chunk-item {
-  display: block;
-  width: 100%;
-  padding: 0;
-  border: 0;
-  text-align: left;
-  font: inherit;
-  cursor: pointer;
-  background: var(--gray-0);
-
-  &:focus-visible {
-    outline: 2px solid var(--main-300);
-    outline-offset: -2px;
-  }
-
   &:not(:last-child) {
     border-bottom: 1px solid var(--gray-150);
   }
@@ -368,6 +347,24 @@ const getLineRange = (chunk) => {
     font-size: 11px;
     line-height: 18px;
     white-space: nowrap;
+  }
+
+  .open-document-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    min-height: 28px;
+    border: 0;
+    border-radius: 4px;
+    padding: 2px 6px;
+    background: transparent;
+    color: var(--main-700);
+    font: inherit;
+    font-size: 12px;
+    cursor: pointer;
+
+    &:hover { background: var(--gray-100); }
+    &:focus-visible { outline: 2px solid var(--main-color); outline-offset: 2px; }
   }
 
   .chunk-body {

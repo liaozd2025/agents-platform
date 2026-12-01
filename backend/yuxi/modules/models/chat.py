@@ -5,8 +5,10 @@ import hashlib
 import hmac
 import os
 import time
+from functools import cached_property
 from uuid import uuid4
 
+import httpx
 from langchain.chat_models import BaseChatModel
 from langchain_anthropic import ChatAnthropic
 from langchain_core.messages import AIMessage, AIMessageChunk, convert_to_messages
@@ -17,11 +19,13 @@ from pydantic import Field, SecretStr
 from yuxi import get_version
 from yuxi.infrastructure.observability.logging import logger
 from yuxi.modules.models.providers.cache import USER_UID_SIGNATURE_SECRET_ENV, ModelInfo, model_cache
+from yuxi.modules.models.stream_metrics import ObserveModelStream
 from yuxi.modules.models.utils import get_docker_safe_url
 
 USER_UID_HEADER = "x-yuxi-uid"
 USER_UID_TIMESTAMP_HEADER = "x-yuxi-uid-ts"
 USER_UID_SIGNATURE_HEADER = "x-yuxi-uid-sig"
+CHAT_HTTP_TIMEOUT = httpx.Timeout(connect=10.0, write=30.0, read=120.0, pool=10.0)
 
 
 def load_chat_model(
@@ -60,6 +64,11 @@ def load_chat_model(
 
     logger.debug(f"Loading model {fully_specified_name} with provider_type={info.provider_type}")
 
+    if info.provider_type not in {"gemini", "anthropic"}:
+        # 按网络阶段限制停顿，不为持续输出的长回答设置总时限。
+        if "timeout" not in kwargs and "request_timeout" not in kwargs:
+            kwargs["timeout"] = CHAT_HTTP_TIMEOUT
+
     if info.provider_type == "anthropic":
         return ChatAnthropicAdapter(
             model=info.model_id,
@@ -69,7 +78,7 @@ def load_chat_model(
             **kwargs,
         )
     if info.provider_type == "gemini":
-        return ChatGoogleGenerativeAI(
+        return ChatGeminiAdapter(
             model=info.model_id,
             google_api_key=SecretStr(api_key),
             **kwargs,
@@ -81,8 +90,11 @@ def load_chat_model(
         base_url=base_url,
         stream_usage=True,
         user_uid=signing_uid,
-        preserve_reasoning=info.provider_id
+        replay_reasoning=info.provider_id
         in {
+            "alibaba",
+            "alibaba-cn",
+            "deepseek",
             "siliconflow",
             "siliconflow-cn",
             "opencode",
@@ -108,10 +120,30 @@ def resolve_chat_model_spec(model_spec: str | None, *, fallback: str | None = No
     raise ValueError("model spec 不能为空")
 
 
-class ChatAnthropicAdapter(ChatAnthropic):
+class ChatGeminiAdapter(ObserveModelStream, ChatGoogleGenerativeAI):
+    """Gemini 复用会话的 SDK 流采样。"""
+
+
+class ChatAnthropicAdapter(ObserveModelStream, ChatAnthropic):
     """anthropic 家族在每次发送边界重签用户 UID 头，其余行为由上游负责。"""
 
     user_uid: str | None = Field(default=None, exclude=True)
+
+    @cached_property
+    def _client(self):
+        """SDK 请求选项支持阶段超时，LangChain 的客户端缓存只接受标量。"""
+        client = super()._client
+        if "default_request_timeout" not in self.model_fields_set:
+            client.timeout = CHAT_HTTP_TIMEOUT
+        return client
+
+    @cached_property
+    def _async_client(self):
+        """异步请求使用相同的阶段超时。"""
+        client = super()._async_client
+        if "default_request_timeout" not in self.model_fields_set:
+            client.timeout = CHAT_HTTP_TIMEOUT
+        return client
 
     def _get_request_payload(self, input_, *, stop=None, **kwargs):
         """流式与非流式载荷都附带当次现算的签名。"""
@@ -120,10 +152,10 @@ class ChatAnthropicAdapter(ChatAnthropic):
         return payload
 
 
-class ChatCompletionsAdapter(ChatOpenAI):
+class ChatCompletionsAdapter(ObserveModelStream, ChatOpenAI):
     """在解析边界保留扩展字段，HTTP、重试和工具绑定由上游负责。"""
 
-    preserve_reasoning: bool = Field(default=False, exclude=True)
+    replay_reasoning: bool = Field(default=False, exclude=True)
     # 开启 UID 头时的用户 uid；签名在每次发送边界现算，不缓存时间戳。
     user_uid: str | None = Field(default=None, exclude=True)
 
@@ -135,28 +167,36 @@ class ChatCompletionsAdapter(ChatOpenAI):
         message = generation.message
         normalize_tool_call_chunks(message)
         choices = chunk.get("choices") or []
-        if self.preserve_reasoning:
-            self._standardize_content(message, choices[0].get("delta") or {} if choices else {})
+        raw = choices[0].get("delta") if choices else None
+        self._add_reasoning(message, _reasoning_content(raw or {}))
         return generation
 
     def _create_chat_result(self, response, generation_info=None):
-        """非流式响应也保留同一供应商字段。"""
+        """非流式响应使用同样的字符串兜底。"""
         result = super()._create_chat_result(response, generation_info)
-        if self.preserve_reasoning:
-            data = response if isinstance(response, dict) else response.model_dump()
-            for generation, choice in zip(result.generations, data.get("choices", []), strict=True):
-                self._standardize_content(generation.message, choice.get("message") or {})
+        choices = response["choices"] if isinstance(response, dict) else response.choices
+        for generation, choice in zip(result.generations, choices, strict=True):
+            raw = choice["message"] if isinstance(choice, dict) else choice.message.model_dump(include={"reasoning_content", "reasoning"})
+            self._add_reasoning(generation.message, _reasoning_content(raw))
         return result
 
-    def _standardize_content(self, message: AIMessage, raw: dict) -> None:
-        """在模型边界生成标准块，文本不经过裁剪以便原样续答。"""
+    def _add_reasoning(self, message: AIMessage, reasoning: str) -> None:
+        """补充简单文本帧的思考，结构化内容交给 SDK。"""
+        if not isinstance(message.content, str):
+            return
+        if not reasoning and not self.replay_reasoning:
+            return
+
         blocks = message.content_blocks
-        for block in blocks:
-            if block["type"] == "text":
-                block["index"] = "lc_text"
-        if reasoning := _reasoning_content(raw):
-            # lc_ 索引支持 v1 多片合并，并与整数工具索引隔离。
-            blocks.insert(0, {"type": "reasoning", "reasoning": reasoning, "index": "lc_reasoning"})
+        if self.replay_reasoning:
+            # 名单内的供应商沿用原有的文本续片合并格式。
+            for block in blocks:
+                if block["type"] == "text":
+                    block["index"] = "lc_text"
+        if reasoning:
+            # 通用兜底保留 SDK 的正文位置，供 v3 合并相邻文本帧。
+            position = 0 if self.replay_reasoning else len(blocks)
+            blocks.insert(position, {"type": "reasoning", "reasoning": reasoning, "index": "lc_reasoning"})
         message.content = blocks
         message.response_metadata["output_version"] = "v1"
 
@@ -165,9 +205,14 @@ class ChatCompletionsAdapter(ChatOpenAI):
         payload = super()._get_request_payload(input_, stop=stop, **kwargs)
         _attach_user_uid_headers(payload, self.user_uid)
         if "messages" not in payload:
+            if isinstance(items := payload.get("input"), list):
+                # 字符串兜底没有 Responses 的原生思考 ID。
+                payload["input"] = [
+                    item for item in items if not isinstance(item, dict) or item.get("type") != "reasoning" or item.get("id")
+                ]
             return payload
         originals = self._convert_input(input_).to_messages()
-        if self.preserve_reasoning:
+        if self.replay_reasoning:
             self._restore_wire_reasoning(originals, payload["messages"])
         _sanitize_wire_invalid_tool_calls(payload["messages"], originals)
         # MCP 等工具返回文本块；部分 Chat Completions 网关只接受字符串工具消息。

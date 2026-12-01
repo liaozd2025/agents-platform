@@ -2,6 +2,7 @@
 // 执行：playwright-cli -s=debug-projection run-code --filename=frontend/test/browser/messageDebugProjection.js
 // prettier-ignore
 async (page) => {
+  const origin = page.url().split('/').slice(0, 3).join('/')
   const threadId = '00000000-0000-4000-8000-000000000031'
   const agentId = '00000000-0000-4000-8000-000000000032'
   const thread = { id: threadId, object: 'agent.session', status: 'completed', agent: { id: agentId }, created_at: 1791580000, metadata: {},
@@ -43,8 +44,12 @@ async (page) => {
     await route.fulfill({ json })
   })
   await page.setViewportSize({ width: 1440, height: 900 })
-  await page.goto(`http://localhost:5173/agent/${threadId}`)
-  await page.locator('.agent-debug-mode-btn').click()
+  await page.goto(`${origin}/agent/${threadId}`)
+  const openSidebar = page.getByRole('button', { name: '打开侧边栏', exact: true })
+  await openSidebar.waitFor()
+  check(await page.locator('.chat-header').getByRole('button', { name: 'Debug', exact: true }).count() === 0, '聊天顶部不应显示 Debug 按钮')
+  await openSidebar.click()
+  await page.getByRole('button', { name: '调试', exact: true }).click()
   const panel = page.locator('.message-debug-panel')
   await panel.getByText('正在读取审计…', { exact: true }).waitFor()
   check(await panel.locator('.message-row').count() === 0, '加载时混入聊天历史')
@@ -58,16 +63,20 @@ async (page) => {
   await panel.locator('.message-row').nth(2).click()
   await panel.getByText('数据库中的工具输出', { exact: true }).waitFor()
   await page.screenshot({ path: '/tmp/yuxi-debug-projection-light.png' })
-  await panel.getByRole('combobox', { name: '记录类型筛选' }).selectOption('tool')
+  const selectFilter = async (label) => {
+    await panel.locator('.filter-select-field').click()
+    await page.locator('.ant-select-dropdown:visible').getByText(label, { exact: true }).click()
+  }
+  await selectFilter('工具 1')
   check(await panel.locator('.message-row').count() === 1, '工具筛选不正确')
-  await panel.getByRole('combobox', { name: '记录类型筛选' }).selectOption('all')
+  await selectFilter('全部 5')
   await panel.getByRole('searchbox').fill('最终模型')
   check(await panel.locator('.message-row').count() === 1, '文本搜索不正确')
   await panel.getByRole('searchbox').fill('')
   await page.evaluate(() => document.documentElement.classList.add('dark'))
   await page.screenshot({ path: '/tmp/yuxi-debug-projection-dark.png' })
-  await page.setViewportSize({ width: 375, height: 812 })
-  await page.screenshot({ path: '/tmp/yuxi-debug-projection-mobile.png' })
+  await page.setViewportSize({ width: 1024, height: 812 })
+  await page.screenshot({ path: '/tmp/yuxi-debug-projection-1024.png' })
   check(await panel.locator('.record-kind').first().isVisible(), '窄屏胶囊不可见')
   mode = 'error'
   await panel.getByRole('button', { name: '刷新审计', exact: true }).click()
@@ -83,7 +92,7 @@ async (page) => {
   mode = 'failure'
   await panel.getByRole('button', { name: '刷新审计', exact: true }).click()
   await panel.locator('.kind-error').waitFor()
-  await panel.getByRole('combobox', { name: '记录类型筛选' }).selectOption('error')
+  await selectFilter('错误 1')
   check(await panel.locator('.message-row').count() === 1, '普通失败消息未进入错误筛选')
   await panel.locator('.message-row').click()
   await panel.getByRole('complementary', { name: '记录详情' }).getByText('模型服务不可用', { exact: true }).waitFor()

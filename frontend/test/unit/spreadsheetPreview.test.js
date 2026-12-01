@@ -2,12 +2,12 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { getPreviewTypeByPath, normalizePreviewResponse } from '../../src/shared/lib/file_preview.js'
 
-test('六种 Office 格式区分 PDF 转换与只读工作簿', () => {
-  for (const suffix of ['doc', 'docx', 'ppt', 'pptx']) {
+test('Office 源文件按当前浏览器渲染器的格式识别', () => {
+  for (const suffix of ['docx', 'pptx', 'xls', 'XLSX']) {
     assert.equal(getPreviewTypeByPath(`文件.${suffix}`), 'office')
   }
-  for (const suffix of ['xls', 'XLSX']) {
-    assert.equal(getPreviewTypeByPath(`文件.${suffix}`), 'spreadsheet')
+  for (const suffix of ['doc', 'ppt']) {
+    assert.equal(getPreviewTypeByPath(`文件.${suffix}`), 'unsupported')
   }
 })
 

@@ -107,6 +107,10 @@
             <BasicSettingsSection />
           </div>
 
+          <div v-show="activeTab === 'security'" v-if="loadedTabs.has('security') && userStore.hasPermission('system_config:manage')">
+            <SecuritySettingsSection />
+          </div>
+
           <div v-show="activeTab === 'ocr'" v-if="userStore.hasPermission('ocr:manage') && loadedTabs.has('ocr')">
             <div class="settings-page-header">
               <div class="settings-page-title">OCR 配置</div>
@@ -162,6 +166,7 @@ const AccountSettingsComponent = createAsyncPanel(
 )
 const AgentEnvSettingsCard = createAsyncPanel(() => import('@/modules/settings/ui/AgentEnvSettingsCard.vue'))
 const BasicSettingsSection = createAsyncPanel(() => import('@/modules/settings/ui/BasicSettingsSection.vue'))
+const SecuritySettingsSection = createAsyncPanel(() => import('@/modules/settings/ui/SecuritySettingsSection.vue'))
 const OCRSettingsSection = createAsyncPanel(() => import('@/modules/settings/ui/OCRSettingsSection.vue'))
 const ApiKeyManagementComponent = createAsyncPanel(
   () => import('@/modules/settings/ui/ApiKeyManagementComponent.vue')
@@ -181,6 +186,7 @@ const settingsTabIcons = {
   account: CircleUser,
   agentEnv: SquareTerminal,
   base: Settings,
+  security: ShieldCheck,
   user: User,
   department: Users,
   role: ShieldCheck,

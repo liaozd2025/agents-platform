@@ -13,7 +13,7 @@ Docker Compose 拥有开发拓扑；符号搜索确认真实实现。
 ## 任务与决策
 
 1. 开始实现前，把请求压缩为可验证的目标、非目标和验收主张；多步任务先给出每步带验证方式的简短计划。
-2. 先描述最小完整流程，区分用户需求、已有约束和自行添加的保证；按业务语义确定 Owner，优先复用现有能力。新机制必须服务真实需求、消费者或承诺，否则删除。
+2. 先描述最小完整流程，区分用户需求、已有约束和自行添加的保证；按[语义边界检查](docs/develop-guides/spec-loop.md#接口复用与语义边界)确定 Owner，优先复用现有能力。新机制必须服务真实需求、消费者或承诺，否则删除。
 3. 记录假设并继续；不同解释影响验收、数据、安全或外部状态时才列候选询问。有更简单方案时先说明取舍。
 4. 把"可以""也可以""类似这样""例如"当作简单方向，不是设计更大机制、配置项或兼容层的许可。
 5. 在真实语义 Owner 处闭合受影响的工程主张：源码、数据约束或当前契约拥有事实；独立 oracle 与负向案例证明它；实际 workflow 或可问责 Reviewer 产生拒绝后果。不要建立可独立编辑的中央主张清单或 claim ID 体系。
@@ -24,20 +24,20 @@ Docker Compose 拥有开发拓扑；符号搜索确认真实实现。
 ## 不能破坏的系统事实
 
 - HTTP 路由保持薄；用例流程属于 各业务域的 `services`，持久化查询属于 各业务域的 `repositories`。
-- 普通输入先在 PostgreSQL 中持久化 Input 原始消息和 Receipt；消费事务创建正式 Message 并绑定 Turn/Run、附件，提交后才投递 ARQ。Redis 负责投递、短期事件、取消和缓存，不拥有最终业务状态。
-- 每次提交拥有独立 Input；同一用户、APP、Agent、Thread 的 follow-up 按 FIFO 单条派发，steer 优先并在消费时合并连续就绪前缀，运行中在安全边界接管。等待回答或审批时禁止普通消息；协作等待只接收 FIFO 输入。取消与转引导只操作指定 pending Input。
+- 普通输入先在 PostgreSQL 中持久化 Input 原始消息和 Receipt。消费事务创建正式 Message 并绑定 Turn/Run、附件，提交后才投递 ARQ。Redis 负责投递、短期事件、取消和缓存，不拥有最终业务状态。
+- 每次提交拥有独立 Input。同一用户、APP、Agent、Thread 的 follow-up 按 FIFO 单条派发，steer 优先并在消费时合并连续就绪前缀，运行中在安全边界接管。等待回答或审批时禁止普通消息。协作等待只接收 FIFO 输入。取消与转引导只操作指定 pending Input。
 - Turn 的最终输出必须来自 result_run_id 指向的顶层 Run；Run 的输出、事件、artifact 和错误绑定同一 Turn/Run，禁止从相邻 Run 猜测结果。
 - 非终态 Run 必须有明确执行 Owner、lease/heartbeat 或等价机制，以及崩溃后的可观察结局。
 - `/api/system/health` 只表达进程 liveness；接流量前置条件由 `/api/system/ready` 证明，业务正确性仍由真实链路测试证明。
 - LangGraph checkpoint 只使用 PostgreSQL；API、worker 与 Agent 不提供本地后端选择或静默降级。
 - 权限在后端依赖与 repository 可见性查询处最终执行；前端守卫、prompt、schema omission 和 UI 隐藏不是授权边界。
-- 默认部署包含知识库、图谱与评估能力；显式关闭 Knowledge 时，启动、路由、能力发现与 worker 装配保持一致，保留代码和数据。Agent 知识库访问经 MCP，后端复核当前用户权限与会话选择交集；附件 parser 按需加载。
+- 默认部署包含知识库、图谱与评估能力；显式关闭 Knowledge 时，启动、路由、能力发现与 worker 装配保持一致，保留代码和数据。Agent 知识库访问经 MCP，后端复核当前用户权限与会话选择交集。附件 parser 按需加载。
 - 沙盒虚拟路径、对象 URL 和宿主机路径不可混用；所有用户路径必须在 owning filesystem boundary 校验。
 
 ## 证据规则
 
 - Agent 的完成报告、HTTP 200、日志关键词或 mock 调用次数都不是最终事实；重新读取数据库、文件、对象、DOM 或协议结果。
-- 每个新 guard 都要有一个能恢复目标缺陷并使其在正确原因上失败的负向测试。
+- 每个新 guard 都要有一个负向测试，能恢复目标缺陷，并使其在正确原因上失败。
 - 测试从最小相关集合开始，再按风险扩大；不要用 unit 结果替代真实 PostgreSQL、真实 HTTP、worker 或浏览器语义。
 - Expected output、snapshot 和 fixture 只能显式更新并审阅；CI 不得一边生成 oracle 一边验证 oracle。
 - 实际执行命令、结果和未执行原因写入 PR；未验证不能写成通过。
@@ -65,12 +65,12 @@ docker compose exec api uv run --no-sync --group test pytest test/unit -m "not s
 ## 实现与安全
 
 - 使用满足验收标准的最小、线性实现。抽象、状态机、fallback、兼容路径和依赖都要有当前 consumer 与 Owner；仓库外用户、持久数据和部署承诺也算 consumer。
-- 实现明显长于问题本身或存在过度设计、防御、拆分时，先简化再提交。
+- 实现过长、过度设计或拆分时，先简化再提交。
 - 不可信输入只在 parser、配置、模型/tool JSON、持久化、worker、process、wire 和用户路径等真实信任边界校验；授权与隔离在产生副作用的 executor/repository fail-closed，直接或替代调用路径都不能绕过。
 - 预设条件不成立时显式失败。可选能力可以降级，但必须结构化、可观察，且不把未就绪伪装为成功。
 - 新增函数/类使用简洁中文 docstring；注释解释非显然约束、时序、Owner 和安全用法，较长处理段可在段首用一句话概括职责与阶段，不逐行翻译代码。
 - 不输出或提交 `.env`、账号、Token、用户数据、运行目录和构建产物。
-- 文件以一个换行结尾；提交前运行 `git diff --check`。
+- 文件以一个换行结尾。提交前运行 `git diff --check`。
 
 ### 前端定时器与延迟任务
 
@@ -85,7 +85,7 @@ docker compose exec api uv run --no-sync --group test pytest test/unit -m "not s
 
 ### Issue tracker
 
-所有 GitHub 写入仅面向 `origin`：`liaozd2025/agents-platform`。每条 `gh` 命令显式 `-R liaozd2025/agents-platform`，禁止向 `xerrors/Yuxi` 写入，见[Issue tracker](docs/agent-workflow/issue-tracker.md)。
+GitHub 写入仅限 `origin`。每条 `gh` 命令显式 `-R liaozd2025/agents-platform`，禁止向 `xerrors/Yuxi` 写入，见[Issue tracker](docs/agent-workflow/issue-tracker.md)。
 
 五个规范化 Triage 标签见 [triage-labels.md](docs/agent-workflow/triage-labels.md)。
 

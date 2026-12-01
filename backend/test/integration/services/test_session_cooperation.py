@@ -4,13 +4,14 @@ import asyncio
 import os
 import uuid
 from contextlib import asynccontextmanager
+from datetime import timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 import pytest_asyncio
 from agent_run_test_helpers import cleanup_agent_run_threads, create_agent_run
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, event, func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from yuxi.modules.agents.services.run_lifecycle import complete_run_runtime_cleanup, settle_run
@@ -31,6 +32,8 @@ from yuxi.modules.agents.scope import ActorScope
 from yuxi.modules.agents.services.cooperation import SessionCooperationService, recover_cooperation_waits, tree_snapshot
 from yuxi.modules.agents.services.scheduler import deliver
 from yuxi.modules.identity.models import User
+from yuxi.modules.workspace.models import Project
+from yuxi.modules.workspace.paths import user_workspace_dir
 from yuxi.shared.datetime import utc_now
 from yuxi.shared.errors import DomainError, StateConflictError
 
@@ -38,8 +41,9 @@ pytestmark = [pytest.mark.asyncio, pytest.mark.integration, pytest.mark.self_man
 
 
 @pytest_asyncio.fixture()
-async def tree(monkeypatch):
+async def tree(monkeypatch, tmp_path):
     """每个用例建立独立用户和树，沙盒清理为替身，输出与范围从数据库回读。"""
+    monkeypatch.setenv("YUXI_USER_DATA_DIR", str(tmp_path))
     load_models()
     engine = create_async_engine(os.environ["POSTGRES_URL"])
     factory = async_sessionmaker(engine, expire_on_commit=False)
@@ -100,6 +104,8 @@ async def tree(monkeypatch):
         _, acquired = await AgentRunRepository(db).mark_running(run_id, worker_id="root-worker", lease_seconds=120)
         assert acquired
         uid = root.uid
+        project = await db.get(Project, root.project_id)
+        (user_workspace_dir(uid) / project.workdir_path).mkdir(parents=True)
     try:
         yield factory, run_id, thread_id, uid
     finally:
@@ -121,6 +127,15 @@ async def child(tree, name="reviewer", call_id="create-reviewer"):
         return await SessionCooperationService(db, run_id=run_id, uid=uid, worker_id="root-worker").create_session(
             name=name, description=f"EXPLICIT_{name}", call_id=call_id
         )
+
+
+@pytest.fixture
+def cooperation_depth_two(monkeypatch):
+    """递归场景显式允许第二层，避免依赖系统默认值或共享配置。"""
+    monkeypatch.setattr(
+        "yuxi.modules.agents.services.cooperation.system_options",
+        SimpleNamespace(get=AsyncMock(return_value={"max_cooperation_depth": 2})),
+    )
 
 
 async def test_creation_is_idempotent_and_context_is_independent(tree):
@@ -158,6 +173,142 @@ async def test_agent_directory_returns_only_callable_role_metadata(tree):
         assert hidden_private not in roles and hidden_shared not in roles
         assert roles[allowed] == {"id": allowed, "name": "独立核验角色", "description": "核验并交付证据"}
         assert all(set(role) == {"id", "name", "description"} for role in roles.values())
+
+
+async def test_session_directory_defaults_to_full_project_and_pages_compact_history(tree):
+    """项目目录完整、历史 SQL 分页，工具精简不改变完整树摘要。"""
+    from sqlalchemy import event
+
+    factory, run_id, root_id, uid = tree
+    member = await child(tree, name="directory", call_id="directory-child")
+    project_session_ids = [str(uuid.uuid4()) for _ in range(10)]
+    history_session_ids = [str(uuid.uuid4()) for _ in range(13)]
+    other_project_id = str(uuid.uuid4())
+    timestamp = utc_now() - timedelta(days=1)
+    recent_updates = {
+        history_session_ids[0]: timestamp + timedelta(hours=2),
+        project_session_ids[0]: timestamp + timedelta(hours=1),
+    }
+    async with factory() as db:
+        root = await db.scalar(select(Session).where(Session.thread_id == root_id))
+        root.title = None
+        db.add(
+            Project(
+                id=other_project_id,
+                uid=uid,
+                selection_status="implicit",
+                workdir_path=f"projects/{other_project_id}",
+                directory_mode="managed",
+            )
+        )
+        await db.flush()
+        for thread_id in project_session_ids + history_session_ids:
+            db.add(
+                Session(
+                    thread_id=thread_id,
+                    uid=uid,
+                    app_id=root.app_id,
+                    project_id=root.project_id if thread_id in project_session_ids else other_project_id,
+                    agent_id=root.agent_id,
+                    title=f"目录 {thread_id}",
+                    status="archived" if thread_id == history_session_ids[0] else "active",
+                    updated_at=recent_updates.get(thread_id, timestamp),
+                )
+            )
+        for status, app_id in [("deleted", root.app_id), ("active", "another-app")]:
+            db.add(
+                Session(
+                    thread_id=str(uuid.uuid4()),
+                    uid=uid,
+                    app_id=app_id,
+                    project_id=root.project_id,
+                    agent_id=root.agent_id,
+                    status=status,
+                    updated_at=timestamp,
+                )
+            )
+        await db.flush()
+        root.updated_at = timestamp
+        (await db.scalar(select(Session).where(Session.thread_id == member["session_id"]))).updated_at = timestamp
+        member_turn = await db.get(AgentTurn, member["turn_id"])
+        member_turn.status = "waiting"
+        member_turn.waitpoint = {"kind": "cooperation"}
+        (await db.get(AgentRun, member["run_id"])).status = "interrupted"
+        previous_turn_id, latest_turn_id = f"directory-a-{uuid.uuid4()}", f"directory-z-{uuid.uuid4()}"
+        db.add_all(
+            [
+                AgentTurn(id=previous_turn_id, thread_id=project_session_ids[0], uid=uid, status="completed", created_at=timestamp),
+                AgentTurn(id=latest_turn_id, thread_id=project_session_ids[0], uid=uid, status="failed", created_at=timestamp),
+            ]
+        )
+        await db.commit()
+
+    expected_project = {root_id, member["session_id"], *project_session_ids}
+    expected_history = [history_session_ids[0], project_session_ids[0]]
+    expected_history += sorted((expected_project | set(history_session_ids)) - set(expected_history), reverse=True)
+    async with factory() as db:
+        service = SessionCooperationService(db, run_id=run_id, uid=uid, worker_id="root-worker")
+        project = await service.list_sessions()
+        assert set(project) == {"scope", "sessions"} and project["scope"] == "project"
+        assert {item["session_id"] for item in project["sessions"]} == expected_project
+        assert len(project["sessions"]) == 12
+        assert await service.list_sessions(offset=10) == project
+        fields = {"session_id", "title", "path", "tree_root_session_id", "project_id", "turn_id", "turn_status", "waiting_for"}
+        assert all(set(item) == fields for item in project["sessions"])
+        by_id = {item["session_id"]: item for item in project["sessions"]}
+        assert by_id[root_id]["title"] == "root"
+        assert by_id[member["session_id"]]["path"] == "/root/directory"
+        assert by_id[member["session_id"]]["tree_root_session_id"] == root_id
+        assert by_id[member["session_id"]]["turn_id"] == member["turn_id"]
+        assert by_id[member["session_id"]]["turn_status"] == "waiting"
+        assert by_id[member["session_id"]]["waiting_for"] == "cooperation"
+        assert by_id[project_session_ids[0]]["turn_id"] == latest_turn_id
+        assert by_id[project_session_ids[0]]["turn_status"] == "failed"
+        assert by_id[project_session_ids[1]]["turn_id"] is None
+        assert by_id[project_session_ids[1]]["turn_status"] is None
+        assert by_id[project_session_ids[1]]["waiting_for"] is None
+
+        queries = []
+
+        def record(_conn, _cursor, statement, parameters, _context, _many):
+            """记录真实目录 SQL，防止全量读取后在内存中截页。"""
+            if "FROM sessions" in statement:
+                queries.append((statement, parameters))
+
+        engine = factory.kw["bind"].sync_engine
+        event.listen(engine, "before_cursor_execute", record)
+        try:
+            pages = [await service.list_sessions(scope="all", offset=offset) for offset in (0, 10, 20, 30)]
+        finally:
+            event.remove(engine, "before_cursor_execute", record)
+        assert [len(page["sessions"]) for page in pages] == [10, 10, 5, 0]
+        assert all(page["scope"] == "all" for page in pages)
+        assert [item["session_id"] for page in pages for item in page["sessions"]] == expected_history
+        assert all(set(item) == fields for page in pages for item in page["sessions"])
+        assert {item["project_id"] for page in pages for item in page["sessions"]} == {root.project_id, other_project_id}
+        directory_queries = [(statement, parameters) for statement, parameters in queries if "ORDER BY sessions.updated_at" in statement]
+        assert len(directory_queries) == 4
+        assert all("LIMIT" in statement and "OFFSET" in statement for statement, _ in directory_queries)
+        assert [parameters[-2:] for _, parameters in directory_queries] == [(10, 0), (10, 10), (10, 20), (10, 30)]
+
+        root = await db.scalar(select(Session).where(Session.thread_id == root_id))
+        snapshot = await tree_snapshot(db, root)
+        assert set(snapshot) == {"tree_root_session_id", "sessions"}
+        assert {item["session_id"] for item in snapshot["sessions"]} == {root_id, member["session_id"]}
+        assert all(
+            {"queue_paused", "has_pending_input", "run_status", "current_run_id", "result_run_id"} <= set(item)
+            for item in snapshot["sessions"]
+        )
+
+
+@pytest.mark.parametrize("arguments,error", [({"scope": "other"}, "范围"), ({"offset": -1}, "offset")])
+async def test_session_directory_rejects_invalid_scope_or_negative_offset(tree, arguments, error):
+    """服务入口也显式拒绝无效目录范围及负偏移。"""
+    factory, run_id, _, uid = tree
+    async with factory() as db:
+        service = SessionCooperationService(db, run_id=run_id, uid=uid, worker_id="root-worker")
+        with pytest.raises(ValueError, match=error):
+            await service.list_sessions(**arguments)
 
 
 async def test_agent_directory_does_not_turn_private_governance_into_run_permission(tree):
@@ -352,7 +503,7 @@ async def test_creation_rejects_paths_without_persisting_children(tree, name):
         assert await db.scalar(select(func.count()).select_from(AgentInput).where(AgentInput.thread_id == root_id)) == before_inputs
 
 
-async def test_creation_derives_direct_parent_and_path_from_calling_session(tree):
+async def test_creation_derives_direct_parent_and_path_from_calling_session(tree, cooperation_depth_two):
     """真实派发 Run 决定父节点，同名兄弟与后代互不混淆。"""
     factory, root_run_id, root_id, uid = tree
     parent = await child(tree, name="aaa", call_id="create-aaa")
@@ -377,7 +528,7 @@ async def test_creation_derives_direct_parent_and_path_from_calling_session(tree
         assert descendant.created_by_run_id == parent["run_id"]
 
 
-async def test_tree_summary_orders_by_parent_not_path_characters(tree):
+async def test_tree_summary_orders_by_parent_not_path_characters(tree, cooperation_depth_two):
     """路径字符序（`-` 先于 `/`）不得决定层级；子会话必须紧跟真实父节点。"""
     factory, _, root_id, uid = tree
     member_a = await child(tree, name="a", call_id="create-a")
@@ -397,7 +548,7 @@ async def test_tree_summary_orders_by_parent_not_path_characters(tree):
     assert ids == [root_id, member_a["session_id"], nested["session_id"], member_dash["session_id"]]
 
 
-async def test_tree_summary_fails_closed_when_members_unreachable_from_root(tree):
+async def test_tree_summary_fails_closed_when_members_unreachable_from_root(tree, cooperation_depth_two):
     """父成员不可见而后代仍可见时，摘要显式失败而不是悄悄丢弃成员。"""
     factory, _, root_id, uid = tree
     parent = await child(tree, name="cut", call_id="create-cut")
@@ -418,7 +569,7 @@ async def test_tree_summary_fails_closed_when_members_unreachable_from_root(tree
             await tree_snapshot(db, root)
 
 
-async def test_whole_tree_shares_four_slots_and_recursive_creation(tree, monkeypatch):
+async def test_whole_tree_shares_four_slots_and_recursive_creation(tree, monkeypatch, cooperation_depth_two):
     """名额共享语义固定在上限 4，不随共享库中保存的其他配置值漂移。"""
     monkeypatch.setattr(
         "yuxi.modules.agents.repositories.cooperation.system_options",
@@ -555,7 +706,6 @@ async def test_dispatch_failure_after_persisted_accept_keeps_stable_receipt(tree
         raise ConnectionError("dispatch backend unavailable")
 
     monkeypatch.setattr("yuxi.modules.agents.services.scheduler.deliver", deliver)
-    monkeypatch.setattr("yuxi.modules.agents.services.scheduler.ensure_bound_user_workdir", lambda *_args: None)
     monkeypatch.setattr("yuxi.modules.agents.services.transport.enqueue_agent_run", broken_enqueue)
     async with factory() as db:
         service = SessionCooperationService(db, run_id=run_id, uid=uid, worker_id="root-worker")
@@ -601,7 +751,8 @@ async def test_accept_does_not_hide_dispatch_claim_failure(tree, monkeypatch):
         assert await db.scalar(select(func.count()).select_from(AgentInput).where(AgentInput.thread_id == member["session_id"])) == 2
 
 
-async def test_cooperation_wait_releases_slot_and_recovers_same_turn(tree):
+@pytest.mark.parametrize("delete_workdir", [False, True], ids=["available", "restored"])
+async def test_cooperation_wait_releases_slot_and_recovers_same_turn(tree, delete_workdir):
     factory, run_id, root_id, uid = tree
     member = await child(tree)
     async with factory() as db:
@@ -625,6 +776,18 @@ async def test_cooperation_wait_releases_slot_and_recovers_same_turn(tree):
         recipient = await db.scalar(select(Session).where(Session.thread_id == root_id))
         await CooperationRepository(db).append(sender=sender, recipient=recipient, key="wake", kind="message", content="ready")
         await db.commit()
+    if delete_workdir:
+        async with factory() as db:
+            project = await db.get(Project, recipient.project_id)
+        workdir = user_workspace_dir(uid) / project.workdir_path
+        workdir.rmdir()
+        await recover_cooperation_waits()
+        async with factory() as db:
+            old = await db.get(AgentRun, run_id)
+            turn = await db.get(AgentTurn, old.turn_id)
+            assert turn.status == "waiting" and turn.current_run_id == old.id
+            assert turn.waitpoint["id"] == "wait-root"
+        workdir.mkdir()
     await recover_cooperation_waits()
     await recover_cooperation_waits()
     async with factory() as db:
@@ -1127,7 +1290,6 @@ async def test_tree_stop_cancels_released_retry_without_lease_failure(tree, monk
     """合法释放的重试 Run 应按取消收敛，并且继续队列不能复活它。"""
     from yuxi.modules.agents.services.cooperation import control_tree
     from yuxi.modules.agents.services.leases import reconcile_pending_runtime_cleanups
-    from yuxi.modules.agents.services.scheduler import Dispatch
 
     monkeypatch.setattr("yuxi.modules.agents.services.turns.publish_cancel_signals", AsyncMock())
     delivery = AsyncMock()
@@ -1173,8 +1335,7 @@ async def test_tree_stop_cancels_released_retry_without_lease_failure(tree, monk
         await db.refresh(following)
         next_run = await db.get(AgentRun, following.consumed_run_id)
         assert next_run is not None and next_run.turn_id != old_turn_id
-        delivery.assert_awaited_once()
-        assert isinstance(delivery.await_args.args[0], Dispatch)
+        delivery.assert_awaited_once_with(next_run.id)
 
 
 @pytest.mark.parametrize("operation", ["message", "input", "cancel"])
@@ -1333,6 +1494,51 @@ async def complete_member(factory, member, content):
         await db.commit()
 
 
+async def test_over_quota_cooperation_dispatch_respects_user_fifo_head(tree, monkeypatch):
+    """运行中的协作任务可发起成员工作，但不能越过暂缓的用户队头。"""
+    from yuxi.modules.agents.input_messages import build_chat_input_message
+    from yuxi.modules.agents.services import inputs, scheduler, threads
+    from yuxi.modules.workspace.repositories.usage import save_usage
+
+    factory, root_run_id, _, uid = tree
+    member = await child(tree)
+    await complete_member(factory, member, "DONE")
+    thread_id = member["session_id"]
+    scope = ActorScope(uid=uid, app_id=None)
+    limit = 65536
+    monkeypatch.setenv("WORKSPACE_QUOTA_BYTES", str(limit))
+    async with factory.begin() as db:
+        await save_usage(db, uid, limit, utc_now())
+
+    async with factory() as db:
+        user_input = await inputs.accept_message(
+            db=db,
+            scope=scope,
+            thread_id=thread_id,
+            idempotency_key="quota-user-head",
+            mode="follow_up",
+            messages=[build_chat_input_message("用户消息")],
+        )
+        cooperation = await SessionCooperationService(db, run_id=root_run_id, uid=uid, worker_id="root-worker").submit_input(
+            target=thread_id, description="协作消息", call_id="quota-cooperation"
+        )
+    async with factory() as db:
+        user_item = await db.get(AgentInput, user_input["input_id"])
+        cooperation_item = await db.get(AgentInput, cooperation["input_id"])
+        assert (user_item.status, user_item.turn_id) == ("pending", None)
+        assert (cooperation_item.status, cooperation_item.turn_id) == ("pending", None)
+        target = await SessionRepository(db).get_session_by_thread_id(thread_id)
+        agent_slug = target.agent_id
+        await threads.cancel_input(db=db, scope=scope, thread_id=thread_id, input_id=user_item.id, idempotency_key="cancel-quota-user-head")
+
+    await scheduler.dispatch_next_input(uid=uid, agent_slug=agent_slug, thread_id=thread_id)
+    async with factory() as db:
+        item = await db.get(AgentInput, cooperation["input_id"])
+        assert item.status == "consumed" and item.turn_id and item.consumed_run_id
+        run = await db.get(AgentRun, item.consumed_run_id)
+        assert (run.turn_id, run.thread_id, run.status) == (item.turn_id, thread_id, "pending")
+
+
 async def test_exact_result_survives_next_turn_and_queued_input_keeps_identity(tree):
     """A 完成且 B 已派发时，按 A 身份仍能读取 A 的输出。"""
     from yuxi.modules.agents.services.scheduler import claim_next_input
@@ -1347,13 +1553,31 @@ async def test_exact_result_survives_next_turn_and_queued_input_keeps_identity(t
     await complete_member(factory, member, "EXACT_A")
     async with factory() as db:
         session = await SessionRepository(db).lock_session_by_thread_id(member["session_id"])
-        dispatch = await claim_next_input(db=db, agent_session=session)
+        claimed_run_id = await claim_next_input(db=db, agent_session=session)
         await db.commit()
-        assert dispatch is not None
+        assert claimed_run_id is not None
     async with factory() as db:
         service = SessionCooperationService(db, run_id=run_id, uid=uid, worker_id="root-worker")
-        a = await service.get_result(input_id=member["input_id"])
-        assert a == await service.get_result(turn_id=member["turn_id"])
+        queries = []
+
+        def record(_conn, _cursor, statement, _params, _context, _many):
+            """只记录精确任务查询实际选择的列。"""
+            if "FROM sessions" in statement and "JOIN agent_inputs" in statement:
+                queries.append(statement.partition("FROM")[0])
+
+        connection = (await db.connection()).sync_connection
+        event.listen(connection, "before_cursor_execute", record)
+        try:
+            a = await service.get_result(input_id=member["input_id"])
+            assert a == await service.get_result(turn_id=member["turn_id"])
+        finally:
+            event.remove(connection, "before_cursor_execute", record)
+        assert len(queries) == 2
+        assert all(
+            field not in query
+            for query in queries
+            for field in ("agent_inputs.messages", "agent_inputs.input_payload", "agent_inputs.config_snapshot", "agent_runs.input_payload")
+        )
         assert a["output"] == "EXACT_A" and a["terminal"] and a["result_run_id"] == member["run_id"]
         b = await service.get_result(input_id=queued["input_id"])
         assert b["turn_id"] != a["turn_id"] and not b["terminal"] and b["output"] is None
@@ -2544,7 +2768,8 @@ async def test_user_scope_cooperation_rejects_other_users_for_all_target_operati
             ]:
                 with pytest.raises(ValueError, match="授权范围"):
                     await getattr(service, operation)(**kwargs)
-            assert foreign_id not in {item["session_id"] for item in (await service.list_sessions())["sessions"]}
+            for scope in ("project", "all"):
+                assert foreign_id not in {item["session_id"] for item in (await service.list_sessions(scope=scope))["sessions"]}
             assert (
                 await db.scalar(
                     select(func.count()).select_from(CooperationEvent).where(CooperationEvent.recipient_thread_id == foreign_id)

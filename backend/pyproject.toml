@@ -1,6 +1,6 @@
 [project]
 name = "yuxi"
-version = "0.8.0.beta6"
+version = "0.8.1.beta2"
 description = "Yuxi 智能知识库与知识图谱平台核心后端包"
 readme = "README.md"
 license = { text = "MIT" }
@@ -86,22 +86,16 @@ constraint-dependencies = [
     "langchain-anthropic>=1.6.0",
     "aiohttp>=3.14.4",
     "certifi>=2026.10.19",
-    "opentelemetry-api>=1.45.1",
+    "opentelemetry-api>=1.45.2",
     "cryptography>=48.0.1",
     "langchain>=1.3.9",
-    "langchain-anthropic>=1.4.6",
     "pyjwt>=2.13.0",
     "pyasn1>=0.6.5",
     "python-multipart>=0.0.31",
     "starlette>=1.3.1",
     "transformers>=5.10.0",
+    "wcmatch>=11.2",
 ]
-
-[[tool.uv.index]]
-name = "tsinghua"
-url = "https://pypi.tuna.tsinghua.edu.cn/simple"
-default = true
-
 
 [tool.pytest.ini_options]
 addopts = "-v --tb=short"

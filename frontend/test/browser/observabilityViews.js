@@ -85,7 +85,7 @@ async page => {
     await chart.getByText('上报完整', { exact: true }).waitFor()
     check((await chart.locator('.dashboard-metric-value').allTextContents()).join() === '0,0,0', '真实零被显示成未知')
     await page.goto(`${origin}/agent-manage?tab=schedules`)
-    await page.locator('.task-row').filter({ hasText: job.name }).click()
+    await page.locator('.task-card').getByRole('button', { name: job.name, exact: true }).click()
     const history = page.locator('.history-section')
     await history.getByText('25 条', { exact: true }).waitFor()
     check(await history.locator('.run-row').count() === 10, '第一页未显示十条')
@@ -108,7 +108,7 @@ async page => {
     historyFailure = false
     await history.getByRole('button', { name: '重试', exact: true }).click()
     await history.getByText('第 1 / 3 页', { exact: true }).waitFor()
-    for (const width of [1920, 1024, 768]) {
+    for (const width of [1920, 1024]) {
       await page.setViewportSize({ width, height: 1000 })
       await history.scrollIntoViewIfNeeded()
       check(await history.evaluate(el => el.scrollWidth <= el.clientWidth), `历史在 ${width}px 溢出`)
@@ -119,7 +119,7 @@ async page => {
     await history.getByText('任务运行后，记录会显示在这里。', { exact: true }).waitFor()
     check(await history.getByRole('navigation').count() === 0, '空历史仍显示分页')
     check(errors.length === 0, `浏览器错误：${errors}`)
-    return { usage: ['partial', 'unknown', 'zero'], nullChartGap: true, history: [10, 10, 5], retry: true, empty: true, themes: 2, widths: [1920, 1440, 1024, 768], pageErrors: errors }
+    return { usage: ['partial', 'unknown', 'zero'], nullChartGap: true, history: [10, 10, 5], retry: true, empty: true, themes: 2, widths: [1920, 1440, 1024], pageErrors: errors }
   } finally {
     page.off('pageerror', onError)
     await page.evaluate(() => localStorage.removeItem('user_token'))

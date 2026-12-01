@@ -26,7 +26,7 @@ from yuxi.modules.agents.runtime.base import GraphExecutionResult, json_safe
 from yuxi.modules.agents.runtime.callbacks.model_request_timing import FirstModelRequestRecorder
 from yuxi.modules.agents.runtime.context import BaseContext
 from yuxi.modules.agents.runtime.state import AgentStatePayload
-from yuxi.modules.agents.services.attachments import persist_inline_chat_image, serialize_attachment
+from yuxi.modules.agents.services.attachments import persist_inline_chat_image, require_attachment_files, serialize_attachment
 from yuxi.modules.agents.services.checkpoint_messages import save_messages_from_langgraph_state, save_partial_message
 from yuxi.modules.agents.services.message_recorder import RunMessageRecorder
 from yuxi.modules.agents.services.openai_events import OpenAIEventAdapter
@@ -45,7 +45,7 @@ from yuxi.shared.hashing import hash_id
 
 
 def _with_attachment_context(message: HumanMessage, attachments: list[dict]) -> HumanMessage:
-    """把已消费来源的附件路径追加到模型输入。"""
+    """只把本条正式消息的附件路径追加到模型输入。"""
     attachment_lines = [
         f"- {item.get('file_name') or '未知文件'}: {item['path']}"
         for item in attachments
@@ -57,7 +57,7 @@ def _with_attachment_context(message: HumanMessage, attachments: list[dict]) -> 
     context = "\n".join(
         [
             "<attachment_context>",
-            "以下附件来自本次输入或此前已消费的输入。需要内容时，请使用 read_file 读取对应路径：",
+            "以下附件属于本条输入。需要内容时，请使用 read_file 读取对应路径：",
             *attachment_lines,
             "</attachment_context>",
         ]
@@ -387,24 +387,14 @@ async def stream_agent_execution(
         else:
             graph_input = [message.require_langchain_message() for message in input_messages]
             message_type = input_messages[0].message_type
-            attachments = await AttachmentRepository(db).list_for_thread(
-                thread_id,
-                agent_session.uid,
-                agent_session.app_id,
-                for_model=True,
-            )
-            authorized_attachments = [serialize_attachment(item, thread_id=thread_id) for item in attachments]
-            if authorized_attachments:
-                message_ids = {message.extra_metadata["message_id"] for message in input_messages}
-                for position, message in enumerate(input_messages):
-                    own_id = message.extra_metadata["message_id"]
-                    visible = [
-                        attachment
-                        for attachment in authorized_attachments
-                        if attachment["message_id"] == own_id
-                        or (position == len(input_messages) - 1 and attachment["message_id"] not in message_ids)
-                    ]
-                    graph_input[position] = _with_attachment_context(graph_input[position], visible)
+            message_ids = [message.extra_metadata["message_id"] for message in input_messages]
+            attachments = await AttachmentRepository(db).for_messages(message_ids)
+            attachment_paths = [item.path for records in attachments.values() for item in records]
+            if attachment_paths:
+                await asyncio.to_thread(require_attachment_files, str(current_user.uid), attachment_paths)
+            for position, message_id in enumerate(message_ids):
+                visible = [serialize_attachment(item, thread_id=thread_id) for item in attachments[message_id]]
+                graph_input[position] = _with_attachment_context(graph_input[position], visible)
             inline_positions = [
                 index
                 for index, message in enumerate(graph_input)
@@ -445,7 +435,6 @@ async def stream_agent_execution(
             callbacks.append(model_request_recorder)
         kwargs = {
             "context": context,
-            "callbacks": callbacks,
             "metadata": langfuse_run.metadata,
             "tags": langfuse_run.tags,
             "run_name": agent_item.name or agent_item.slug,
@@ -456,29 +445,31 @@ async def stream_agent_execution(
         sequence_offset = 0
         last_sequence = -1
         while True:
-            source = (
-                agent.stream_resume_with_state(graph_input, **kwargs)
-                if is_resume
-                else agent.stream_messages_with_state(graph_input, **kwargs)
-            )
-            final_state = None
-            steer_before_model = False
-            async with aclosing(source):
-                async for event in source:
-                    if isinstance(event, GraphExecutionResult):
-                        final_state = event.checkpoint
-                        steer_before_model = event.steer_before_model
-                        continue
-                    # 同 Run 续图时，序号在公开投影与审计之前统一为递增序列。
-                    event = {**event, "seq": sequence_offset + event["seq"]}
-                    last_sequence = event["seq"]
-                    public_events, state_signature = await _project_graph_event(
-                        event, recorder=recorder, adapter=adapter, state_signature=state_signature
-                    )
-                    for public_event in public_events:
-                        if public_event["type"] == "agent.session.turn.output_text.delta":
-                            accumulated_content.append(public_event["delta"])
-                        yield public_event
+            async with recorder.collect_model_metrics() as metrics:
+                kwargs["callbacks"] = [*callbacks, metrics]
+                source = (
+                    agent.stream_resume_with_state(graph_input, **kwargs)
+                    if is_resume
+                    else agent.stream_messages_with_state(graph_input, **kwargs)
+                )
+                final_state = None
+                steer_before_model = False
+                async with aclosing(source):
+                    async for event in source:
+                        if isinstance(event, GraphExecutionResult):
+                            final_state = event.checkpoint
+                            steer_before_model = event.steer_before_model
+                            continue
+                        # 同 Run 续图时，序号在公开投影与审计之前统一为递增序列。
+                        event = {**event, "seq": sequence_offset + event["seq"]}
+                        last_sequence = event["seq"]
+                        public_events, state_signature = await _project_graph_event(
+                            event, recorder=recorder, adapter=adapter, state_signature=state_signature
+                        )
+                        for public_event in public_events:
+                            if public_event["type"] == "agent.session.turn.output_text.delta":
+                                accumulated_content.append(public_event["delta"])
+                            yield public_event
             if final_state is None:
                 raise ValueError("Agent 执行流缺少最终 checkpoint")
             interrupts = _extract_interrupts(final_state)
@@ -510,6 +501,18 @@ async def stream_agent_execution(
             graph_input, is_resume = [], False
             kwargs["on_prepared"] = None
             sequence_offset = last_sequence + 1
+        if terminal_status:
+            # 懒导入断开模块环：投影读写归 checkpoint_state，execution 只在终态提交后触发一次持久化。
+            from yuxi.modules.agents.services.checkpoint_state import project_agent_state_after_terminal
+
+            await project_agent_state_after_terminal(
+                uid=str(agent_session.uid),
+                thread_id=thread_id,
+                run_id=meta["run_id"],
+                values=final_state.values,
+                checkpoint_id=final_state.config["configurable"].get("checkpoint_id"),
+                interrupt_payload=interrupt if terminal_status == "interrupted" else None,
+            )
         langfuse_run.terminal_status = terminal_status
         for event in await adapter.finish():
             yield event
@@ -532,7 +535,7 @@ async def stream_agent_execution(
         try:
             await adapter.persist_incomplete()
         except Exception:
-            logger.warning("失败执行的部分 item 未能持久化", exc_info=True)
+            logger.opt(exception=True).warning("失败执行的部分 item 未能持久化")
         await _persist_model_request_timing(model_request_recorder, meta)
         async with pg_manager.get_async_session_context() as new_db:
             output = await save_partial_message(
@@ -621,6 +624,8 @@ async def _project_graph_event(event, *, recorder, adapter, state_signature: str
         payload = params["data"]
         if isinstance(payload, dict) and payload.get("type") == "yuxi.context_compression":
             return [adapter.extension("turn.context_compression", f"compression:{event['seq']}", compression=payload)], state_signature
+        if isinstance(payload, dict) and payload.get("type") == "yuxi.model_retry":
+            return [adapter.extension("turn.model_retry", f"retry:{event['seq']}", retry=payload)], state_signature
         return [], state_signature
     event = await recorder.consume(event)
     return await adapter.consume(event), state_signature

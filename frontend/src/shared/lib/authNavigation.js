@@ -1,3 +1,7 @@
+export const SYSTEM_MANAGEMENT_PERMISSIONS = [
+  'model_provider:manage', 'api_key:manage_all', 'user:read', 'department:read', 'dashboard:view'
+]
+
 /** 返回当前用户登录后可进入的默认后台路由。 */
 export function getAuthenticatedHomePath(hasPermission) {
   if (hasPermission('agent:use')) return '/agent'

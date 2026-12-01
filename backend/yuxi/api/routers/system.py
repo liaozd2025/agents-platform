@@ -14,14 +14,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from yuxi import get_version
 from yuxi.api.dependencies.auth import get_authorization_context, get_db, get_required_user, get_superadmin_user, require_user_permission
-from yuxi.api.routers.agents.feedback import FeedbackPage
+from yuxi.api.routers.agents.feedback import FeedbackAgentOptions, FeedbackPage, require_platform_feedback_scope
 from yuxi.bootstrap.capabilities import knowledge_enabled
 from yuxi.infrastructure.observability.logging import LOG_FILE, logger
 from yuxi.modules.agents.scope import ActorScope
-from yuxi.modules.agents.services.feedback import list_feedback
+from yuxi.modules.agents.services.feedback import list_feedback, list_feedback_agent_options
 from yuxi.modules.identity.models import User
 from yuxi.modules.identity.permissions import AuthorizationContext
-from yuxi.modules.identity.services.role_assignments import has_active_role
 from yuxi.modules.system.options import system_options
 from yuxi.modules.system.readiness import get_readiness
 from yuxi.modules.system.services.options import save_configuration
@@ -104,27 +103,37 @@ async def discovery():
 
 @system.get("/agent-feedback", response_model=FeedbackPage)
 async def get_agent_feedback(
-    request: Request,
     agent_id: str | None = Query(default=None, max_length=80),
     source: Literal["user", "agent"] | None = None,
     rating: Literal["like", "dislike"] | None = None,
     after: str | None = Query(default=None, max_length=64),
     limit: int = Query(default=50, ge=1, le=100),
-    user: User = Depends(require_user_permission("dashboard:view")),
+    scope: ActorScope = Depends(require_platform_feedback_scope),
     db: AsyncSession = Depends(get_db),
 ):
-    """仅产品 JWT 平台管理员可集中查看反馈，所有 API Key 均拒绝。"""
-    if getattr(request.state, "api_key", None) is not None:
-        raise HTTPException(status_code=403, detail="API Key 无权查询集中反馈")
+    """按看板权限分页读取集中反馈。"""
     return await list_feedback(
         db=db,
-        scope=ActorScope(uid=user.uid, app_id=None, is_superadmin=has_active_role(user, "superadmin")),
+        scope=scope,
         platform=True,
         agent_id=agent_id,
         source=source,
         rating=rating,
         after=after,
         limit=limit,
+    )
+
+
+@system.get("/agent-feedback/agents", response_model=FeedbackAgentOptions)
+async def get_agent_feedback_agents(
+    scope: ActorScope = Depends(require_platform_feedback_scope),
+    db: AsyncSession = Depends(get_db),
+):
+    """筛选选项只包含反馈记录里出现过的智能体，含已删除智能体。"""
+    return await list_feedback_agent_options(
+        db=db,
+        scope=scope,
+        platform=True,
     )
 
 

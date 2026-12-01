@@ -6,22 +6,41 @@
           v-if="projectsLoading || projectsError || projectGroups.length"
           class="history-group project-history-group"
         >
-          <button
-            type="button"
-            class="history-label"
-            :aria-expanded="projectsExpanded"
-            @click="projectsExpanded = !projectsExpanded"
-          >
-            <span>项目</span>
-            <ChevronDown
-              :size="14"
-              class="collapse-icon"
-              :class="{ collapsed: !projectsExpanded }"
-            />
-          </button>
+          <div class="history-heading">
+            <button
+              type="button"
+              class="history-label"
+              :aria-expanded="projectsExpanded"
+              @click="projectsExpanded = !projectsExpanded"
+            >
+              <span>项目</span>
+              <ChevronDown
+                :size="14"
+                class="collapse-icon"
+                :class="{ collapsed: !projectsExpanded }"
+              />
+            </button>
+            <button
+              type="button"
+              class="lucide-icon-btn history-refresh"
+              aria-label="刷新项目"
+              title="刷新项目"
+              :disabled="projectsRefreshing || projectsLoading"
+              :aria-busy="projectsRefreshing || projectsLoading"
+              @click="$emit('retry-projects')"
+            >
+              <RefreshCw :size="14" :class="{ 'yuxi-rotate': projectsRefreshing || projectsLoading }" aria-hidden="true" />
+            </button>
+          </div>
           <CollapseTransition>
-            <div v-if="projectsExpanded" class="project-list">
-              <div v-if="projectsLoading" class="list-state">正在加载项目...</div>
+            <div v-if="projectsExpanded" class="project-list" :aria-busy="projectsLoading">
+              <div v-if="projectsLoading" class="sr-only" role="status">正在加载项目...</div>
+              <div v-if="projectsLoading" class="nav-skeleton" aria-hidden="true">
+                <div v-for="index in 4" :key="index" class="nav-skeleton-row project-skeleton-row">
+                  <span class="nav-skeleton-block nav-skeleton-icon"></span>
+                  <span class="nav-skeleton-block nav-skeleton-text"></span>
+                </div>
+              </div>
               <div v-else-if="projectsError" class="list-state list-error" role="alert">
                 <span>项目加载失败</span>
                 <button type="button" @click="$emit('retry-projects')">重试</button>
@@ -136,7 +155,12 @@
                       >
                         展开显示
                       </button>
-                      <div v-if="!group.sessions.length" class="project-empty">暂无对话</div>
+                      <div
+                        v-if="!group.sessions.length && !chatsLoading && !chatsError"
+                        class="project-empty"
+                      >
+                        暂无对话
+                      </div>
                     </div>
                   </CollapseTransition>
                 </section>
@@ -146,40 +170,72 @@
         </section>
 
         <section class="history-group recent-history-group">
-          <button
-            type="button"
-            class="history-label"
-            :aria-expanded="recentExpanded"
-            @click="recentExpanded = !recentExpanded"
-          >
-            <span>最近</span>
-            <ChevronDown :size="14" class="collapse-icon" :class="{ collapsed: !recentExpanded }" />
-          </button>
+          <div class="history-heading">
+            <button
+              type="button"
+              class="history-label"
+              :aria-expanded="recentExpanded"
+              @click="recentExpanded = !recentExpanded"
+            >
+              <span>最近</span>
+              <ChevronDown :size="14" class="collapse-icon" :class="{ collapsed: !recentExpanded }" />
+            </button>
+            <button
+              type="button"
+              class="lucide-icon-btn history-refresh"
+              aria-label="刷新最近对话"
+              title="刷新最近对话"
+              :disabled="chatsRefreshing || chatsLoading"
+              :aria-busy="chatsRefreshing || chatsLoading"
+              @click="$emit('retry-chats')"
+            >
+              <RefreshCw :size="14" :class="{ 'yuxi-rotate': chatsRefreshing || chatsLoading }" aria-hidden="true" />
+            </button>
+          </div>
           <CollapseTransition>
-            <div v-if="recentExpanded" class="recent-list" :aria-busy="projectsLoading">
-              <div v-if="projectsLoading" class="list-state">正在加载对话...</div>
+            <div v-if="recentExpanded" class="recent-list" :aria-busy="recentLoading">
+              <div v-if="recentLoading" class="sr-only" role="status">正在加载对话...</div>
+              <div v-if="recentLoading" class="nav-skeleton" aria-hidden="true">
+                <div v-for="index in 6" :key="index" class="nav-skeleton-row">
+                  <span class="nav-skeleton-block nav-skeleton-text"></span>
+                </div>
+              </div>
               <div v-else-if="projectsError" class="list-state">项目加载失败，暂时无法分类对话</div>
+              <div v-else-if="chatsError" class="list-state list-error" role="alert">
+                <span>{{ chatsError }}</span>
+                <button type="button" @click="$emit('retry-chats')">重试</button>
+              </div>
               <template v-else>
                 <section v-for="section in recentSections" :key="section.key" class="recent-subgroup">
                   <div v-if="section.sessions.length && section.label" class="recent-subgroup-label">{{ section.label }}</div>
                   <SessionNavItem v-for="chat in section.sessions" :key="chat.id" :chat="chat" :current-chat-id="currentChatId" @select-chat="$emit('select-chat', $event)" @archive-chat="$emit('archive-chat', $event)" @rename-chat="$emit('rename-chat', $event)" @toggle-pin="$emit('toggle-pin', $event)" />
                 </section>
-                <div v-if="!otherSessions.length" class="list-state">暂无对话历史</div>
+                <div v-if="!otherSessions.length && !hasMoreChats" class="list-state">
+                  暂无对话历史
+                </div>
+                <button
+                  v-if="hasMoreChats"
+                  type="button"
+                  class="load-more-btn"
+                  :disabled="isLoadingMore"
+                  @click="$emit('load-more-chats')"
+                >
+                  {{ isLoadingMore ? '加载中...' : '加载更多' }}
+                </button>
               </template>
             </div>
           </CollapseTransition>
         </section>
 
-        <!-- 最近会话折叠时同步隐藏分页按钮，避免列表收起后留下孤立操作。 -->
-        <button
-          v-if="recentExpanded && hasMoreChats"
-          type="button"
-          class="load-more-btn"
-          :disabled="isLoadingMore"
-          @click="$emit('load-more-chats')"
+        <div
+          v-if="!recentExpanded && !recentLoading && !projectsError && chatsError"
+          class="list-state list-error"
+          role="alert"
         >
-          {{ isLoadingMore ? '加载中...' : '加载更多' }}
-        </button>
+          <span>{{ chatsError }}</span>
+          <button type="button" @click="$emit('retry-chats')">重试</button>
+        </div>
+
       </div>
     </div>
   </section>
@@ -196,6 +252,7 @@ import {
   FolderOpen,
   MoreVertical,
   Plus,
+  RefreshCw,
   SquarePen,
   Trash2
 } from '@lucide/vue'
@@ -208,8 +265,12 @@ const props = defineProps({
   visible: { type: Boolean, default: true },
   currentChatId: { type: String, default: null },
   chatsList: { type: Array, default: () => [] },
+  chatsLoading: { type: Boolean, default: false },
+  chatsRefreshing: { type: Boolean, default: false },
+  chatsError: { type: String, default: '' },
   projects: { type: Array, default: () => [] },
   projectsLoading: { type: Boolean, default: false },
+  projectsRefreshing: { type: Boolean, default: false },
   projectsError: { type: String, default: '' },
   projectPendingId: { type: String, default: null },
   hasMoreChats: { type: Boolean, default: false },
@@ -227,15 +288,25 @@ const emit = defineEmits([
   'rename-project',
   'delete-project',
   'create-project-chat',
-  'retry-projects'
+  'retry-projects',
+  'retry-chats'
 ])
 const { projectsExpanded, recentExpanded, expandedProjects, projectVisibleCounts, navigationScrollTop } =
   storeToRefs(useChatUIStore())
 const listElement = ref(null)
-/** 只记录当前展示的列表，避免隐藏实例覆盖滚动位置。 */
+let scrollLoadRequested = false
+/** 记录可见列表的位置，滚动接近底部时请求下一页。 */
 function saveScrollPosition() {
-  if (props.hasMoreChats && !props.isLoadingMore && listElement.value && listElement.value.scrollHeight - listElement.value.scrollTop - listElement.value.clientHeight < 120) emit('load-more-chats')
-  if (props.visible) navigationScrollTop.value = listElement.value?.scrollTop || 0
+  const list = listElement.value
+  if (!props.visible || !list) return
+  navigationScrollTop.value = list.scrollTop
+  if (!recentExpanded.value || !props.hasMoreChats || props.isLoadingMore || recentLoading.value || scrollLoadRequested) return
+  const remaining = list.scrollHeight - list.scrollTop - list.clientHeight
+  if (remaining >= 120 || list.scrollHeight <= list.clientHeight) return
+  // 父组件的加载状态在下次渲染才反映到 props。
+  scrollLoadRequested = true
+  emit('load-more-chats')
+  nextTick(() => { scrollLoadRequested = false })
 }
 watch(() => props.visible, async (visible) => {
   if (!visible) return
@@ -244,6 +315,7 @@ watch(() => props.visible, async (visible) => {
 }, { immediate: true })
 const INITIAL_PROJECT_SESSIONS = 5
 const PROJECT_SESSIONS_STEP = 10
+const recentLoading = computed(() => props.projectsLoading || props.chatsLoading)
 const groupedNavigation = computed(() =>
   buildProjectSessionGroups(props.projects, props.chatsList)
 )
@@ -265,6 +337,42 @@ const recentSections = computed(() => [
   { key: 'month', label: '一月前', sessions: groupedNavigation.value.recentGroups.month }
 ])
 const otherSessions = computed(() => groupedNavigation.value.otherSessions)
+const currentChatGroup = computed(() =>
+  groupedNavigation.value.groups.find((group) =>
+    group.sessions.some((chat) => chat.id === props.currentChatId)
+  )
+)
+const currentChatLocation = computed(() =>
+  currentChatGroup.value?.project.id ||
+  (otherSessions.value.some((chat) => chat.id === props.currentChatId) ? 'recent' : null)
+)
+
+// 等待路由和异步列表就绪后定位；手动折叠项目不触发重新展开。
+watch(
+  [() => props.currentChatId, currentChatLocation, () => props.visible,
+    () => props.showHistory, () => props.collapsed, recentLoading],
+  async () => {
+    if (!props.visible || !props.showHistory || props.collapsed || recentLoading.value ||
+      !currentChatLocation.value) return
+    const group = currentChatGroup.value
+    if (group) {
+      projectsExpanded.value = true
+      expandedProjects.value = new Set([...expandedProjects.value, group.project.id])
+      const currentIndex = group.sessions.findIndex((chat) => chat.id === props.currentChatId)
+      projectVisibleCounts.value[group.project.id] = Math.max(
+        projectVisibleCounts.value[group.project.id] ?? INITIAL_PROJECT_SESSIONS,
+        currentIndex + 1
+      )
+    } else {
+      recentExpanded.value = true
+    }
+    await nextTick()
+    listElement.value?.querySelector('[aria-current="page"]')?.scrollIntoView({
+      block: 'nearest', inline: 'nearest'
+    })
+  },
+  { immediate: true, flush: 'post' }
+)
 
 /** 展开当前项目的下一批对话。 */
 function showMoreProjectSessions(group) {
@@ -284,8 +392,10 @@ const renameProject = (project) => {
   Modal.confirm({
     title: '重命名项目',
     icon: null,
+    maskClosable: true,
     centered: true,
     width: 400,
+    class: 'rename-session-modal',
     content: h('input', {
       value: name,
       class: 'rename-session-input',
@@ -333,6 +443,42 @@ const confirmDeleteProject = (project) => {
   min-height: 0;
   flex: 1;
   flex-direction: column;
+}
+.history-heading {
+  display: flex;
+  align-items: center;
+  padding-right: 8px;
+}
+.history-refresh {
+  flex-shrink: 0;
+  padding: 4px;
+  border: 0;
+  background: transparent;
+  color: var(--gray-500);
+  cursor: pointer;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.15s ease;
+
+  &:hover,
+  &:active {
+    background: transparent;
+  }
+  &:hover:not(:disabled) {
+    color: var(--gray-800);
+  }
+  &:disabled {
+    cursor: default;
+  }
+  &:focus-visible {
+    outline: 2px solid var(--main-300);
+    outline-offset: 2px;
+  }
+}
+.history-heading:hover .history-refresh,
+.history-heading:focus-within .history-refresh {
+  opacity: 1;
+  pointer-events: auto;
 }
 .history-label {
   display: flex;
@@ -387,9 +533,11 @@ const confirmDeleteProject = (project) => {
   min-height: 30px;
   border-radius: 8px;
   color: var(--gray-800);
+  &:hover {
+    background: var(--gray-50);
+  }
   &:hover,
   &:focus-within {
-    background: var(--gray-50);
     .project-action {
       opacity: 1;
       pointer-events: auto;
@@ -524,6 +672,57 @@ const confirmDeleteProject = (project) => {
     outline-offset: -2px;
   }
 }
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+.nav-skeleton-row {
+  display: flex;
+  height: 32px;
+  align-items: center;
+  gap: 7px;
+  padding: 0 8px;
+}
+.nav-skeleton-block {
+  position: relative;
+  display: block;
+  flex-shrink: 0;
+  overflow: hidden;
+  border-radius: 4px;
+  background: var(--gray-100);
+  &::after {
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(90deg, transparent, var(--gray-200), transparent);
+    content: '';
+    transform: translateX(-100%);
+    animation: nav-skeleton-shimmer 2.4s ease-in-out infinite;
+  }
+}
+.nav-skeleton-icon {
+  width: 17px;
+  height: 17px;
+}
+.nav-skeleton-text {
+  width: 58%;
+  max-width: 160px;
+  height: 10px;
+}
+.nav-skeleton-row:nth-child(4n + 2) .nav-skeleton-text {
+  width: 45%;
+}
+.nav-skeleton-row:nth-child(4n + 3) .nav-skeleton-text {
+  width: 68%;
+}
+.nav-skeleton-row:nth-child(4n + 4) .nav-skeleton-text {
+  width: 50%;
+}
 .list-state {
   padding: 18px 8px;
   color: var(--gray-500);
@@ -576,10 +775,17 @@ const confirmDeleteProject = (project) => {
   .project-toggle {
     height: 40px;
   }
+  .project-skeleton-row {
+    height: 40px;
+  }
   .project-action {
     flex-basis: 40px;
     width: 40px;
     height: 40px;
+    opacity: 1;
+    pointer-events: auto;
+  }
+  .history-refresh {
     opacity: 1;
     pointer-events: auto;
   }
@@ -590,6 +796,19 @@ const confirmDeleteProject = (project) => {
   .recent-list,
   .collapse-icon {
     transition-duration: 0.01ms !important;
+  }
+  .nav-skeleton-block::after {
+    animation: none;
+  }
+}
+@keyframes nav-skeleton-shimmer {
+  0%,
+  15% {
+    transform: translateX(-100%);
+  }
+  80%,
+  100% {
+    transform: translateX(100%);
   }
 }
 @keyframes project-status-spin {

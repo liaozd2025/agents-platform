@@ -1,9 +1,12 @@
 """Web 产品的消息来源与会话链接，不扩展 Public 协议。"""
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from yuxi.api.dependencies.auth import get_db, get_required_user
+from yuxi.api.responses.conditional import conditional_json
 from yuxi.modules.agents.scope import ActorScope
 from yuxi.modules.agents.services.message_origins import get_input_origins, get_session_navigation
 from yuxi.modules.agents.services.threads import list_session_page
@@ -25,6 +28,7 @@ async def session_history(
     after: str | None = Query(default=None),
     is_pinned: bool | None = Query(default=None),
     limit: int = Query(default=50, ge=1, le=100),
+    if_none_match: list[str] | None = Header(default=None),
     scope: ActorScope = Depends(require_web_scope),
     db: AsyncSession = Depends(get_db),
 ):
@@ -39,13 +43,15 @@ async def session_history(
         is_pinned=is_pinned,
         user_initiated_only=True,
     )
-    return {
+    page = {
         "object": "list",
         "data": data,
         "first_id": data[0]["id"] if data else None,
         "last_id": data[-1]["id"] if data else None,
         "has_more": has_more,
     }
+
+    return conditional_json(JSONResponse(jsonable_encoder(page)).body, if_none_match)
 
 
 @router.get("/{thread_id}/input-origins")

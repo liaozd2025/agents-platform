@@ -123,13 +123,11 @@ async def register_batch(
             rejected.append({"filename": filename, "reason": str(exc)})
             continue
         try:
-            template, is_new = await _register_one(
-                session, data=data, filename=filename, created_by=created_by
-            )
+            template, is_new = await _register_one(session, data=data, filename=filename, created_by=created_by)
             if is_new:
                 created.append(template)
         except Exception as exc:  # 单份登记失败不能让整批回滚
-            logger.warning("报表模板登记失败 filename=%s: %s", filename, exc)
+            logger.warning("报表模板登记失败 filename={}: {}", filename, exc)
             rejected.append({"filename": filename, "reason": str(exc)})
     return created, rejected
 
@@ -155,7 +153,7 @@ async def delete_template(session: AsyncSession, template: ReportTemplate) -> No
     try:
         await objects.delete_template(object_key)
     except Exception as exc:  # 记录已删；对象回收失败留给后续清理，不回滚业务结果
-        logger.warning("报表模板原件回收失败 key=%s: %s", object_key, exc)
+        logger.warning("报表模板原件回收失败 key={}: {}", object_key, exc)
 
 
 def _fill_sync(template_path: str, mapping: dict, data: dict, out_path: str, strict: bool) -> dict:
@@ -182,9 +180,7 @@ async def fill_template(
     try:
         source.write(payload)
         source.close()
-        receipt = await asyncio.to_thread(
-            _fill_sync, source.name, template.mapping or {}, data, out_path, strict
-        )
+        receipt = await asyncio.to_thread(_fill_sync, source.name, template.mapping or {}, data, out_path, strict)
     finally:
         os.unlink(source.name)
     return receipt

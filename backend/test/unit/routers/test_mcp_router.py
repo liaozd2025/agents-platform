@@ -47,6 +47,7 @@ def test_update_mcp_server_status(monkeypatch):
 
     class DummyServer:
         def __init__(self, enabled):
+            self.code_owned = False
             self.slug = "demo-mcp"
             self.transport = "streamable_http"
             self.enabled = enabled
@@ -96,10 +97,10 @@ def test_update_mcp_server_status_rejects_legacy_stdio(monkeypatch):
 
 def test_get_mcp_servers_without_manage_permission_is_stripped(monkeypatch):
     class DummyServer:
-        def __init__(self):
-            self.slug = "test-mcp"
-            self.name = "test-mcp"
-            self.slug = "test-mcp"
+        def __init__(self, slug="test-mcp"):
+            self.code_owned = slug == "knowledge"
+            self.slug = slug
+            self.name = slug
             self.description = "test mcp description"
             self.transport = "streamable_http"
             self.url = "http://localhost:8000"
@@ -123,8 +124,9 @@ def test_get_mcp_servers_without_manage_permission_is_stripped(monkeypatch):
                 "enabled": bool(self.enabled),
             }
 
-    async def fake_get_all_mcp_servers(db):
-        return [DummyServer()]
+    async def fake_get_all_mcp_servers(db, *, direct_only):
+        assert not direct_only
+        return [DummyServer(), DummyServer("knowledge")]
 
     monkeypatch.setattr("yuxi.api.routers.extensions.mcp.get_all_mcp_servers", fake_get_all_mcp_servers)
 
@@ -132,6 +134,12 @@ def test_get_mcp_servers_without_manage_permission_is_stripped(monkeypatch):
         return {server.slug: "not_required" for server in servers}
 
     monkeypatch.setattr("yuxi.api.routers.extensions.mcp.personal_connection_states", fake_states)
+
+    async def fake_available(db, slugs, *, user_id):
+        """目录只投影执行层解析的可用性。"""
+        return {"test-mcp": object()}
+
+    monkeypatch.setattr("yuxi.api.routers.extensions.mcp.available_mcp_servers", fake_available)
 
     # 1. 管理员请求，应该返回全部字段
     client_admin = TestClient(_build_app(can_manage=True))
@@ -141,12 +149,14 @@ def test_get_mcp_servers_without_manage_permission_is_stripped(monkeypatch):
     assert data_admin["url"] == "http://localhost:8000"
     assert data_admin["command"] == "python"
     assert data_admin["env"] == {"API_KEY": "secret"}
+    assert resp_admin.json()["data"][1]["is_builtin"] is True
 
     # 2. 普通用户请求，敏感字段及一切非安全白名单字段应该被彻底脱敏
     client_user = TestClient(_build_app(can_manage=False))
     resp_user = client_user.get("/api/system/mcp-servers")
     assert resp_user.status_code == 200
-    data_user = resp_user.json()["data"][0]
+    by_slug = {item["slug"]: item for item in resp_user.json()["data"]}
+    data_user = by_slug["test-mcp"]
     assert "url" not in data_user
     assert "command" not in data_user
     assert "env" not in data_user
@@ -155,6 +165,13 @@ def test_get_mcp_servers_without_manage_permission_is_stripped(monkeypatch):
     assert data_user["name"] == "test-mcp"
     assert data_user["description"] == "test mcp description"
     assert data_user["enabled"] is True
+    assert data_user["available"] is True
+    assert data_user["is_builtin"] is False
+    assert data_user["auth_mode"] == "headers"
+    builtin = by_slug["knowledge"]
+    assert builtin["is_builtin"] is True
+    assert builtin["available"] is False
+    assert "url" not in builtin and "headers" not in builtin
 
 
 @pytest.mark.parametrize(
@@ -203,7 +220,7 @@ def test_mcp_server_rejects_unsupported_configuration(method, path, payload):
 
 def test_update_builtin_mcp_server_rejects_connection_changes(monkeypatch):
     async def fake_update_mcp_server(db, slug, **kwargs):
-        raise PermissionError("系统内置 MCP 的连接配置由代码管理，无法通过接口修改")
+        raise PermissionError("系统内置连接器的连接配置由代码管理，无法通过接口修改")
 
     monkeypatch.setattr("yuxi.api.routers.extensions.mcp.update_mcp_server", fake_update_mcp_server)
 

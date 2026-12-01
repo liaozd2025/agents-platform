@@ -1,20 +1,17 @@
 """将知识库领域权限校验适配为 FastAPI 依赖。"""
 
-from typing import TYPE_CHECKING
-
 from fastapi import Depends, HTTPException, status
 
 from yuxi.api.dependencies.auth import get_authorization_context, require_permission
 from yuxi.modules.identity.models import User
 from yuxi.modules.identity.permissions import (
+    AuthorizationContext,
     ResourcePermission,
     ResourcePermissionDenied,
     require_knowledge_base_permission,
 )
-from yuxi.modules.identity.permissions.authorization import AuthorizationContext
-
-if TYPE_CHECKING:
-    from yuxi.modules.knowledge.read_models import KnowledgeBaseDetail
+from yuxi.modules.knowledge.read_models import KnowledgeBaseDetail
+from yuxi.modules.knowledge.services import bases as knowledge_bases
 
 
 async def ensure_knowledge_base_permission(
@@ -24,17 +21,15 @@ async def ensure_knowledge_base_permission(
 ) -> "KnowledgeBaseDetail":
     """加载知识库并校验当前用户的有效资源权限。"""
 
-    from yuxi.modules.knowledge.runtime import knowledge_base
-
-    db_info = await knowledge_base.get_knowledge_base_info(kb_id)
-    if not db_info:
+    kb_info = await knowledge_bases.get_knowledge_base_info(kb_id)
+    if not kb_info:
         raise HTTPException(status_code=404, detail=f"知识库 {kb_id} 不存在")
 
     try:
-        require_knowledge_base_permission(current_user, db_info, required)
+        require_knowledge_base_permission(current_user, kb_info, required)
     except ResourcePermissionDenied as error:
         raise HTTPException(status_code=404, detail=f"知识库 {kb_id} 不存在") from error
-    return db_info
+    return kb_info
 
 
 async def require_knowledge_base_read_permission(

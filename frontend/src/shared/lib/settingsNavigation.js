@@ -32,6 +32,14 @@ const SETTINGS_NAVIGATION_GROUPS = [
         requiredPermission: 'system_config:manage'
       },
       {
+        id: 'security',
+        label: '安全设置',
+        access: 'systemConfig',
+        path: '/settings/security',
+        routeName: 'SettingsSecurity',
+        requiredPermission: 'system_config:manage'
+      },
+      {
         id: 'user',
         label: '用户管理',
         access: 'userRead',

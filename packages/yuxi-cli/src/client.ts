@@ -36,6 +36,10 @@ export class Client {
     try {
       const detail = (JSON.parse(text) as Json).detail;
       if (typeof detail === "string") return new YuxiError(detail, response.status);
+      if (Array.isArray(detail)) {
+        const messages = detail.flatMap((item) => (item && typeof item === "object" && typeof (item as Json).msg === "string" ? [(item as Json).msg as string] : []));
+        return new YuxiError(messages.join("；") || response.statusText, response.status);
+      }
       if (detail && typeof detail === "object") {
         const codeValue = (detail as Json).error;
         const messageValue = (detail as Json).message;
@@ -120,7 +124,11 @@ export class Client {
     try { response = await this.fetchImpl(`${this.apiBase}/v1/agents/sessions/${encodeURIComponent(id)}/events`, { headers, signal: controller.signal }); }
     catch (error) { throw new YuxiError(`事件流连接失败: ${error instanceof Error ? error.message : String(error)}`); }
     try {
-      if (!response.ok || !response.body) throw await this.error(response);
+      if (!response.ok) throw await this.error(response);
+      const mediaType = response.headers.get("Content-Type")?.split(";", 1)[0].trim().toLowerCase();
+      if (!response.body || mediaType !== "text/event-stream") {
+        throw new YuxiError("服务未返回有效的 SSE 事件流", response.status);
+      }
       yield* parseSse(response.body);
     } finally {
       controller.abort();

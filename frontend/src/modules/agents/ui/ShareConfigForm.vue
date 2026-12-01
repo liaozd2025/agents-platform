@@ -55,7 +55,8 @@
                   @click.stop
                 >
                   <a-dropdown
-                    v-model:open="selectionDropdownOpen[scope.key][option.value]"
+                    :open="option.value === 'user' ? userPickers[scope.key].open.value : selectionDropdownOpen[scope.key].department"
+                    @open-change="(open) => handleSelectionOpen(open, scope.key, option.value)"
                     :trigger="['click']"
                     placement="bottomRight"
                     overlay-class-name="share-selection-popover"
@@ -83,7 +84,8 @@
                           </div>
                         </div>
                         <a-input
-                          v-model:value="selectionSearch[scope.key][option.value]"
+                          :value="option.value === 'user' ? userPickers[scope.key].query.value : selectionSearch[scope.key].department"
+                          @update:value="(value) => setSelectionSearch(scope.key, option.value, value)"
                           size="small"
                           allow-clear
                           class="selection-search"
@@ -129,78 +131,36 @@
                           </a-tree>
                           <div v-else class="selection-empty">暂无可选组织节点</div>
                         </div>
-                        <div
-                          v-else-if="option.value === 'user' && usersLoading"
-                          class="selection-loading"
-                        >
-                          <a-spin size="small" />
+                        <div v-else class="selection-list">
+                          <template v-for="group in getSelectionGroups(scope.key)" :key="group.title">
+                            <div v-if="group.title" class="selection-group-title">{{ group.title }}</div>
+                            <div v-if="group.message" class="selection-empty" role="status">
+                              {{ group.message }}
+                            </div>
+                            <div
+                              v-for="item in group.options"
+                              :key="item.value"
+                              role="checkbox"
+                              :aria-checked="isSelected(scope.key, option.value, item.value)"
+                              tabindex="0"
+                              class="selection-item"
+                              :class="{ selected: isSelected(scope.key, option.value, item.value) }"
+                              @mousedown.stop
+                              @click.stop="toggleSelection(scope.key, option.value, item.value)"
+                              @keydown.enter.prevent="toggleSelection(scope.key, option.value, item.value)"
+                              @keydown.space.prevent="toggleSelection(scope.key, option.value, item.value)"
+                            >
+                              <span class="selection-item-content">
+                                <a-checkbox
+                                  :checked="isSelected(scope.key, option.value, item.value)"
+                                  @click.stop
+                                  @change="toggleSelection(scope.key, option.value, item.value, $event.target.checked)"
+                                />
+                                <span class="selection-label">{{ item.label }}</span>
+                              </span>
+                            </div>
+                          </template>
                         </div>
-                        <div
-                          v-else-if="option.value === 'user' && userLoadError"
-                          class="selection-error"
-                        >
-                          <span>{{ userLoadError }}</span>
-                          <a-button type="link" size="small" @click="loadUsers">重试</a-button>
-                        </div>
-                        <div
-                          v-else-if="option.value === 'user' && userSelectionOptions.length"
-                          class="selection-list"
-                        >
-                          <div
-                            v-for="item in userSelectionOptions"
-                            :key="item.value"
-                            role="checkbox"
-                            :aria-checked="isSelected(scope.key, option.value, item.value)"
-                            tabindex="0"
-                            class="selection-item"
-                            :class="{ selected: isSelected(scope.key, option.value, item.value) }"
-                            @mousedown.stop
-                            @click.stop="
-                              toggleSelection(
-                                scope.key,
-                                option.value,
-                                item.value,
-                                !isSelected(scope.key, option.value, item.value)
-                              )
-                            "
-                            @keydown.enter.prevent="
-                              toggleSelection(
-                                scope.key,
-                                option.value,
-                                item.value,
-                                !isSelected(scope.key, option.value, item.value)
-                              )
-                            "
-                            @keydown.space.prevent="
-                              toggleSelection(
-                                scope.key,
-                                option.value,
-                                item.value,
-                                !isSelected(scope.key, option.value, item.value)
-                              )
-                            "
-                          >
-                            <span class="selection-item-content">
-                              <a-checkbox
-                                :checked="isSelected(scope.key, option.value, item.value)"
-                                @click.stop
-                                @change="
-                                  toggleSelection(
-                                    scope.key,
-                                    option.value,
-                                    item.value,
-                                    $event.target.checked
-                                  )
-                                "
-                              />
-                              <span class="selection-label">{{ item.label }}</span>
-                            </span>
-                          </div>
-                          <div v-if="userSearchHasMore" class="selection-more-hint">
-                            结果过多，请输入用户名进一步筛选
-                          </div>
-                        </div>
-                        <div v-else class="selection-empty">暂无可选项</div>
                       </div>
                     </template>
                   </a-dropdown>
@@ -224,7 +184,7 @@
 </template>
 
 <script setup>
-import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref, toRaw, watch } from 'vue'
 import { Building2, Globe, Users, UserPlus } from '@lucide/vue'
 import { authApi } from '@/apis/auth_api.js'
 import { departmentApi } from '@/apis/department_api.js'
@@ -235,12 +195,14 @@ import {
   normalizeDepartmentSelection
 } from '@/shared/lib/departmentTree.js'
 
+import { useShareUserPicker } from '../model/shareUserPicker'
+import { useUserStore } from '@/modules/identity'
+
+const userStore = useUserStore()
+let emittedConfig
 const departments = ref([])
-const users = ref([])
 const departmentsLoading = ref(true)
-const usersLoading = ref(true)
 const departmentLoadError = ref('')
-const userLoadError = ref('')
 const syncingFromProps = ref(false)
 
 const props = defineProps({
@@ -281,6 +243,25 @@ const baseShareModeOptions = [
 ]
 
 const scopes = reactive({ read_scope: null, manage_scope: null })
+const userPickers = Object.fromEntries(
+  scopeOptions.map(({ key }) => [
+    key,
+    useShareUserPicker({
+      getOptions: async (options) => (await authApi.getUserAccessOptions(options)).users,
+      selectedUids: () => scopes[key]?.user_uids || [],
+      canSearch: () => userStore.hasPermission('user:read') && !props.disabled,
+      manage: false
+    })
+  ])
+)
+for (const { key } of scopeOptions) {
+  watch(
+    () => scopes[key]?.access_level,
+    (level) => { if (level !== 'user') userPickers[key].setOpen(false) },
+    { flush: 'sync' }
+  )
+}
+
 const selectionSearch = reactive({
   read_scope: { department: '', user: '' },
   manage_scope: { department: '', user: '' }
@@ -369,11 +350,12 @@ const initConfig = () => {
 }
 
 const emitConfig = () => {
-  emit('update:modelValue', {
+  emittedConfig = {
     version: 2,
     read_scope: normalizeScope(scopes.read_scope),
     manage_scope: normalizeScope(scopes.manage_scope)
-  })
+  }
+  emit('update:modelValue', emittedConfig)
 }
 
 const toggleScope = (scopeKey, enabled) => {
@@ -395,43 +377,6 @@ const setAccessLevel = (scopeKey, accessLevel) => {
   scopes[scopeKey] = normalizeScope(scopes[scopeKey])
 }
 
-const userOptions = computed(() =>
-  users.value.map((user) => ({
-    label: [
-      user.display_name && user.display_name !== user.username
-        ? `${user.display_name}（${user.username}）`
-        : user.username,
-      user.department_name
-    ]
-      .filter(Boolean)
-      .join(' · '),
-    value: user.uid,
-    role: user.role,
-    department_id: user.department_id
-  }))
-)
-
-// 远程搜索结果与已选项合并：已选中但不在当前结果里的用户仍需展示，
-// 否则切换搜索词后“已选”会凭空消失，用户无法取消勾选。
-const userSelectionOptions = computed(() => {
-  const merged = new Map()
-  for (const option of userOptions.value) merged.set(option.value, option)
-  const selectedUids = [
-    ...(scopes.read_scope?.user_uids || []),
-    ...(scopes.manage_scope?.user_uids || [])
-  ]
-  for (const uid of selectedUids) {
-    if (!merged.has(uid)) merged.set(uid, { label: uid, value: uid, department_id: null })
-  }
-  return Array.from(merged.values()).sort(
-    (a, b) => Number(isUserSelected(b.value)) - Number(isUserSelected(a.value))
-  )
-})
-
-const isUserSelected = (uid) =>
-  (scopes.read_scope?.user_uids || []).includes(String(uid)) ||
-  (scopes.manage_scope?.user_uids || []).includes(String(uid))
-
 const getAccessCount = (scopeKey, accessLevel) => {
   const scope = scopes[scopeKey]
   if (accessLevel === 'department') return scope?.department_ids.length || 0
@@ -446,6 +391,28 @@ const getAccessSummary = (scopeKey, accessLevel) => {
   }
   return `${scope?.user_uids.length || 0} 个用户可访问`
 }
+const getSelectionGroups = (scopeKey) => {
+  const { selected, candidates, status } = userPickers[scopeKey]
+  const messages = {
+    loading: '正在加载候选用户…',
+    error: '候选用户加载失败，请重新搜索或打开列表。',
+    ready: '暂无匹配的可添加用户',
+    idle: '暂无可添加用户'
+  }
+  const groups = []
+  if (selected.value.length) groups.push({ title: '已选用户', options: selected.value })
+  groups.push({
+    title: '可添加用户',
+    options: candidates.value,
+    message: candidates.value.length ? '' : messages[status.value]
+  })
+  return groups
+}
+
+const setSelectionSearch = (scopeKey, accessLevel, value) => {
+  if (accessLevel === 'user') userPickers[scopeKey].query.value = value
+  else selectionSearch[scopeKey].department = value
+}
 const isSelected = (scopeKey, accessLevel, value) => {
   const scope = scopes[scopeKey]
   if (!scope) return false
@@ -453,10 +420,11 @@ const isSelected = (scopeKey, accessLevel, value) => {
     ? scope.department_ids.includes(Number(value))
     : scope.user_uids.includes(String(value))
 }
-const toggleSelection = (scopeKey, accessLevel, value, checked) => {
+const toggleSelection = (scopeKey, accessLevel, value, checked = !isSelected(scopeKey, accessLevel, value)) => {
   if (props.disabled || !scopes[scopeKey]) return
   const scope = scopes[scopeKey]
   if (accessLevel === 'user') {
+    if (checked && !userPickers[scopeKey].candidates.value.some(option => option.value === value)) return
     scope.user_uids = Array.from(
       new Set(
         checked
@@ -508,55 +476,23 @@ const loadDepartments = async () => {
     departmentsLoading.value = false
   }
 }
-// 远程搜索并发控制：仅接受最后一次请求的结果，避免慢响应覆盖新结果。
-let userSearchSeq = 0
-let userSearchTimer = null
-// 远端返回总数大于已加载条数时，提示用户继续输入关键字缩小范围
-const userSearchHasMore = ref(false)
-
-/**
- * 按关键字拉取候选用户。
- * @param {string} keyword 搜索关键字，空串表示取默认前若干条
- */
-const fetchUsers = async (keyword = '') => {
-  const seq = ++userSearchSeq
-  usersLoading.value = true
-  userLoadError.value = ''
-  try {
-    const { users: rows, total } = await authApi.getUserAccessOptions({ keyword, limit: 100 })
-    // 丢弃过期响应：期间已有更新的搜索发起
-    if (seq !== userSearchSeq) return
-    users.value = rows
-    userSearchHasMore.value = total > rows.length
-  } catch (error) {
-    if (seq !== userSearchSeq) return
-    console.error('加载用户列表失败:', error)
-    userLoadError.value = '用户列表加载失败'
-    users.value = []
-  } finally {
-    if (seq === userSearchSeq) usersLoading.value = false
-  }
+const handleSelectionOpen = (open, scopeKey, accessLevel) => {
+  if (accessLevel === 'user') userPickers[scopeKey].setOpen(open)
+  else selectionDropdownOpen[scopeKey].department = open
 }
 
-/** 首次加载 / 出错重试：清空关键字后重新拉取。 */
-const loadUsers = () => {
-  selectionSearch.read_scope.user = ''
-  selectionSearch.manage_scope.user = ''
-  return fetchUsers('')
-}
-
-// 搜索框输入防抖 300ms，避免每个字符都打一次接口
 watch(
-  () => [selectionSearch.read_scope.user, selectionSearch.manage_scope.user],
-  ([readKeyword, manageKeyword]) => {
-    window.clearTimeout(userSearchTimer)
-    // 两个浮层共用一个结果集，取当前非空的关键字即可
-    const keyword = (readKeyword || manageKeyword || '').trim()
-    userSearchTimer = window.setTimeout(() => fetchUsers(keyword), 300)
-  }
+  () => props.modelValue,
+  (model, previous) => {
+    // 表单外切换对象时关闭旧弹层，自身 v-model 回传不打断当前编辑。
+    if (model !== previous && toRaw(model) !== emittedConfig) {
+      for (const picker of Object.values(userPickers)) picker.setOpen(false)
+    }
+    emittedConfig = undefined
+    initConfig()
+  },
+  { deep: true }
 )
-
-watch(() => props.modelValue, initConfig, { deep: true })
 watch(normalizedAllowedAccessLevels, initConfig)
 watch(
   scopes,
@@ -602,7 +538,6 @@ const hasManageScopeViolation = computed(() =>
 onMounted(() => {
   initConfig()
   loadDepartments()
-  loadUsers()
 })
 
 defineExpose({ scopes, validate })

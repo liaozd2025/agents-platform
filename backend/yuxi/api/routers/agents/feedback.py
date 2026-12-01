@@ -6,13 +6,20 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from yuxi.api.dependencies.auth import get_db, get_required_user
+from yuxi.api.dependencies.auth import get_db, get_required_user, require_user_permission
 from yuxi.modules.agents.scope import ActorScope
 from yuxi.modules.agents.services.feedback import list_feedback, remove_user_feedback, save_user_feedback
 from yuxi.modules.identity.models import User
 from yuxi.modules.identity.services.role_assignments import has_active_role
 
 router = APIRouter(prefix="/agent/threads", tags=["agent"], include_in_schema=False)
+
+
+async def require_platform_feedback_scope(request: Request, user: User = Depends(require_user_permission("dashboard:view"))) -> ActorScope:
+    """从产品 JWT 和当前看板权限派生平台反馈读取范围。"""
+    if getattr(request.state, "api_key", None) is not None:
+        raise HTTPException(status_code=403, detail="API Key 无权查询集中反馈")
+    return ActorScope(uid=user.uid, app_id=None, can_view_platform_feedback=True)
 
 
 class FeedbackRecord(BaseModel):
@@ -43,6 +50,19 @@ class FeedbackPage(BaseModel):
     items: list[FeedbackEntry]
     has_more: bool
     last_id: str | None
+
+
+class FeedbackAgentOption(BaseModel):
+    """反馈范围内出现过的智能体，名称在智能体行缺失时仍可展示。"""
+
+    agent_id: str
+    name: str
+
+
+class FeedbackAgentOptions(BaseModel):
+    """集中反馈筛选使用的智能体选项。"""
+
+    agents: list[FeedbackAgentOption]
 
 
 async def require_web_feedback_scope(request: Request, user: User = Depends(get_required_user)) -> ActorScope:

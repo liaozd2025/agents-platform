@@ -16,6 +16,7 @@ from yuxi.modules.agents.receipts import control_intent_hash, require_idempotenc
 from yuxi.modules.agents.repositories.attachments import AttachmentRepository
 from yuxi.modules.agents.repositories.input import AgentInputRepository
 from yuxi.modules.agents.repositories.input_receipt import AgentInputReceiptRepository
+from yuxi.modules.agents.repositories.model_audit import ModelMessageAuditRepository
 from yuxi.modules.agents.repositories.runs import AgentRunRepository
 from yuxi.modules.agents.repositories.sessions import SessionRepository
 from yuxi.modules.agents.repositories.turn import AgentTurnRepository
@@ -29,6 +30,7 @@ from yuxi.modules.agents.services.queue_control import pause_pending_queue
 from yuxi.modules.agents.services.scheduler import claim_next_input, deliver
 from yuxi.modules.agents.services.thread_access import require_thread
 from yuxi.modules.workspace.repositories.projects import ProjectRepository
+from yuxi.modules.workspace.services.bindings import ensure_session_workdir_available
 from yuxi.shared.datetime import format_utc_datetime, utc_now
 from yuxi.shared.errors import InvalidInputError, InvalidOperationError, ResourceNotFoundError, StateConflictError
 
@@ -147,7 +149,7 @@ async def update_thread(
             raise ValueError("Session 缺少配置快照")
         snapshot = deepcopy(agent_session.config_snapshot)
         if tool_approval_mode is not None:
-            snapshot["tool_approval_mode"] = resolve_agent_run_tool_approval_mode(tool_approval_mode, None)
+            snapshot["tool_approval_mode"] = resolve_agent_run_tool_approval_mode(tool_approval_mode)
         if model_spec is not None:
             snapshot["model"] = await resolve_agent_run_model_spec(model_spec, None, db)
         agent_session.config_snapshot = snapshot
@@ -175,6 +177,12 @@ async def archive_thread(*, db: AsyncSession, scope: ActorScope, thread_id: str)
     agent_session.status = "archived"
     agent_session.updated_at = utc_now()
     await db.commit()
+
+
+async def get_thread_model_metrics(*, db: AsyncSession, scope: ActorScope, thread_id: str) -> dict[str, float | int | None]:
+    """读取当前 Web 会话中已完成的主模型流统计。"""
+    session = await require_thread(db=db, scope=scope, thread_id=thread_id)
+    return await ModelMessageAuditRepository(db).session_stream_metrics(session.id)
 
 
 async def get_session_resource(*, db: AsyncSession, scope: ActorScope, thread_id: str, receipt=None) -> dict:
@@ -232,9 +240,10 @@ async def continue_queue(*, db: AsyncSession, scope: ActorScope, thread_id: str,
     if await AgentTurnRepository(db).lock_active_for_thread(thread_id=thread_id, uid=scope.uid, app_id=scope.app_id):
         raise StateConflictError("当前 Turn 尚未结束")
 
+    await ensure_session_workdir_available(agent_session=agent_session, uid=scope.uid, db=db)
     agent_session.queue_paused = False
-    dispatch = await claim_next_input(db=db, agent_session=agent_session)
-    run = await AgentRunRepository(db).get_run(dispatch.run_id) if dispatch else None
+    run_id = await claim_next_input(db=db, agent_session=agent_session)
+    run = await AgentRunRepository(db).get_run(run_id) if run_id else None
     receipt = await receipt_repo.create(
         receipt_id=str(uuid.uuid4()),
         idempotency_key=idempotency_key,
@@ -243,12 +252,12 @@ async def continue_queue(*, db: AsyncSession, scope: ActorScope, thread_id: str,
         thread_id=thread_id,
         event_type=event_type,
         intent_hash=intent_hash,
-        turn_id=run.turn_id if dispatch else None,
-        run_id=dispatch.run_id if dispatch else None,
+        turn_id=run.turn_id if run else None,
+        run_id=run_id,
     )
     await db.commit()
-    if dispatch:
-        await deliver(dispatch)
+    if run_id:
+        await deliver(run_id)
     return control_accepted(receipt)
 
 
@@ -318,6 +327,7 @@ async def promote_input(*, db: AsyncSession, scope: ActorScope, thread_id: str, 
         raise ResourceNotFoundError("Input 不存在")
     if item.status != "pending" or agent_session.status != "active":
         raise StateConflictError("Input 已被领取、取消或会话已归档")
+    await ensure_session_workdir_available(agent_session=agent_session, uid=scope.uid, db=db)
     active = await AgentTurnRepository(db).lock_active_for_thread(thread_id=thread_id, uid=scope.uid, app_id=scope.app_id)
     if active is not None and active.status in {"waiting", "cancelling"}:
         raise StateConflictError("当前任务正在等待或取消清理，不能转为引导")

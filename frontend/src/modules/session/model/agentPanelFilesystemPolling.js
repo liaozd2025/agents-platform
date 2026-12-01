@@ -1,4 +1,7 @@
-const FILESYSTEM_REFRESH_INTERVAL_MS = 1000
+// 流式期间每个开面板的页签按此间隔扫描线程目录；1s 在 40+ 并发页签下是最大的单一
+// 请求扇出源（内网压测实测约 39rps 目录扫描）。5s 是感知与循环开销的折中；
+// 新产物的即时列出由 Run 终态通知触发的面板刷新与在途去重门承接。
+const FILESYSTEM_REFRESH_INTERVAL_MS = 5000
 
 export const createFilesystemRefreshGate = () => {
   const inFlightThreads = new Set()
@@ -71,71 +74,6 @@ export const shouldRefreshActivePreview = (currentFile, latestFile) => {
     Number(currentFile.size ?? -1) !== Number(latestFile.size ?? -1) ||
     String(currentFile.modified_at || '') !== String(latestFile.modified_at || '')
   )
-}
-
-export const invalidatePreviewCacheEntryBeforeReload = (
-  previewCache,
-  cacheKey,
-  revokeObjectURL
-) => {
-  const cachedEntry = previewCache.get(cacheKey)
-  if (!cachedEntry) return false
-
-  previewCache.delete(cacheKey)
-  if (cachedEntry.status === 'ready' && cachedEntry.file?.previewUrl) {
-    revokeObjectURL(cachedEntry.file.previewUrl)
-  }
-  return true
-}
-
-export const reloadPreviewAfterOrderedCacheEntryInvalidation = async ({
-  previewCache,
-  cacheKey,
-  revokeObjectURL,
-  notifyPreviewChanged,
-  reloadPreview
-}) => {
-  invalidatePreviewCacheEntryBeforeReload(previewCache, cacheKey, revokeObjectURL)
-  notifyPreviewChanged()
-  await reloadPreview()
-}
-
-const entriesMatch = (a, b) => {
-  if (a === b) return true
-  if (!a || !b) return false
-  if (a.promise && b.promise) return a.promise === b.promise
-  if (a.file && b.file) return a.file === b.file
-  return false
-}
-
-export const replacePreviewCacheEntryIfCurrent = (
-  previewCache,
-  cacheKey,
-  currentEntry,
-  nextEntry
-) => {
-  const existing = previewCache.get(cacheKey)
-  if (!entriesMatch(existing, currentEntry)) return false
-  if (nextEntry) previewCache.set(cacheKey, nextEntry)
-  else previewCache.delete(cacheKey)
-  return true
-}
-
-export const settlePreviewCacheLoad = ({
-  previewCache,
-  cacheKey,
-  loadingEntry,
-  nextFile,
-  lastAccessed,
-  revokeObjectURL
-}) => {
-  const published = replacePreviewCacheEntryIfCurrent(previewCache, cacheKey, loadingEntry, {
-    status: 'ready',
-    file: nextFile,
-    lastAccessed
-  })
-  if (!published && nextFile?.previewUrl) revokeObjectURL(nextFile.previewUrl)
-  return published
 }
 
 export const startAgentPanelFilesystemPolling = ({

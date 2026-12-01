@@ -6,8 +6,9 @@
       :class="{ 'is-tool-approval': isToolApproval, 'is-question-dialog': !isToolApproval }"
       role="dialog"
       tabindex="-1"
-      :aria-labelledby="isToolApproval ? 'tool-approval-question' : 'question-dialog-title'"
-      :aria-describedby="isToolApproval ? 'tool-approval-summary' : undefined"
+      :aria-labelledby="titleId"
+      :aria-describedby="descriptionIds"
+      :aria-busy="isProcessing"
     >
       <div class="approval-content">
         <div v-if="isToolApproval" class="tool-approval-block">
@@ -42,7 +43,7 @@
             </span>
           </div>
 
-          <h4 id="tool-approval-question" class="tool-approval-question">
+          <h4 :id="titleId" class="tool-approval-question">
             {{ toolApprovalQuestion }}
           </h4>
 
@@ -52,11 +53,11 @@
             :class="{ 'is-expanded': toolArgsExpanded }"
           >
             <button
-              id="tool-approval-summary"
+              :id="summaryId"
               type="button"
               class="tool-args-trigger"
               :aria-expanded="toolArgsExpanded"
-              aria-controls="tool-approval-full-args"
+              :aria-controls="toolArgsExpanded ? argsId : undefined"
               @click="toolArgsExpanded = !toolArgsExpanded"
             >
               <code>{{ toolApprovalSummary }}</code>
@@ -68,7 +69,7 @@
             </button>
             <transition name="tool-args-expand">
               <div v-if="toolArgsExpanded" class="tool-args-panel">
-                <pre id="tool-approval-full-args" class="tool-args-expanded">{{
+                <pre :id="argsId" class="tool-args-expanded">{{
                   formattedToolArgs
                 }}</pre>
               </div>
@@ -78,7 +79,7 @@
 
         <div v-else class="question-dialog-header">
           <h4
-            id="question-dialog-title"
+            :id="titleId"
             ref="questionTitleRef"
             class="question-title"
             tabindex="-1"
@@ -111,12 +112,11 @@
             </template>
             <button
               type="button"
-              class="question-icon-button question-close-button"
-              aria-label="关闭问题"
+              class="question-icon-button question-stop-button"
               :disabled="isProcessing"
               @click="handleCancel"
             >
-              <X :size="19" />
+              停止本轮
             </button>
           </div>
         </div>
@@ -148,7 +148,7 @@
                 v-else
                 class="visually-hidden"
                 type="radio"
-                :name="`approval-option-${activeQuestion.questionId}`"
+                :name="`${formId}-option-${activeQuestion.questionId}`"
                 :value="optionItem.value"
                 :checked="getSelected(activeQuestion.questionId)[0] === optionItem.value"
                 :disabled="isProcessing"
@@ -192,11 +192,11 @@
               }"
             >
               <template v-if="activeQuestion.answerMode === 'text'">
-                <label class="visually-hidden" :for="`question-answer-${activeQuestion.questionId}`">
+                <label class="visually-hidden" :for="`${formId}-answer`">
                   回答 {{ activeQuestion.question }}
                 </label>
                 <textarea
-                  :id="`question-answer-${activeQuestion.questionId}`"
+                  :id="`${formId}-answer`"
                   ref="answerTextareaRef"
                   :value="answerTexts[activeQuestion.questionId] || ''"
                   :disabled="isProcessing"
@@ -206,12 +206,12 @@
                 ></textarea>
               </template>
               <template v-else-if="activeQuestion.allowOther">
-                <label class="other-input-icon" :for="`other-answer-${activeQuestion.questionId}`">
+                <label class="other-input-icon" :for="`${formId}-other`">
                   <PencilLine :size="16" aria-hidden="true" />
                   <span class="visually-hidden">自行填写回答</span>
                 </label>
                 <textarea
-                  :id="`other-answer-${activeQuestion.questionId}`"
+                  :id="`${formId}-other`"
                   ref="otherTextareaRef"
                   :value="answerTexts[activeQuestion.questionId] || ''"
                   :disabled="isProcessing"
@@ -237,15 +237,17 @@
 
       <div v-if="isToolApproval" class="approval-actions tool-approval-actions">
         <button
-          ref="toolRejectButtonRef"
+          ref="toolSecondaryButtonRef"
           type="button"
           class="btn btn-reject"
           :disabled="isProcessing"
-          @click="handleToolDecision('reject')"
+          @click="submitDisabled ? handleCancel() : handleToolDecision('reject')"
         >
-          拒绝
+          {{ submitDisabled ? '停止本轮任务' : '拒绝' }}
         </button>
         <button
+          v-if="!submitDisabled"
+          ref="toolApproveButtonRef"
           type="button"
           class="btn btn-approve"
           :disabled="isProcessing"
@@ -255,6 +257,7 @@
         </button>
       </div>
 
+      <p v-if="error" :id="errorId" class="approval-error" role="alert">{{ error }}</p>
       <div v-if="isProcessing" class="approval-processing">
         <span class="processing-spinner"></span>
         处理中...
@@ -264,15 +267,14 @@
 </template>
 
 <script setup>
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, ref, useId, watch } from 'vue'
 import {
   Check,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
   PencilLine,
-  Wrench,
-  X
+  Wrench
 } from '@lucide/vue'
 import {
   buildQuestionAnswer as buildQuestionAnswerValue,
@@ -295,12 +297,20 @@ const TOOL_DISPLAY_NAMES = {
 const props = defineProps({
   visible: { type: Boolean, default: false },
   processing: { type: Boolean, default: false },
+  submitDisabled: { type: Boolean, default: false },
   questions: { type: Array, default: () => [] },
   kind: { type: String, default: 'question' },
-  actionRequests: { type: Array, default: () => [] }
+  actionRequests: { type: Array, default: () => [] },
+  waitpointId: { type: String, default: '' },
+  error: { type: String, default: '' }
 })
 
 const emit = defineEmits(['submit', 'cancel'])
+const formId = `turn-action-${useId()}`
+const titleId = `${formId}-title`
+const summaryId = `${formId}-summary`
+const argsId = `${formId}-args`
+const errorId = `${formId}-error`
 
 const isProcessing = computed(() => props.processing)
 const activeQuestionIndex = ref(0)
@@ -310,7 +320,8 @@ const customAnswerQuestionIds = ref([])
 const otherTextareaRef = ref(null)
 const answerTextareaRef = ref(null)
 const questionTitleRef = ref(null)
-const toolRejectButtonRef = ref(null)
+const toolSecondaryButtonRef = ref(null)
+const toolApproveButtonRef = ref(null)
 const toolArgsExpanded = ref(false)
 const toolDecisions = ref({})
 const activeToolIndex = ref(0)
@@ -321,6 +332,12 @@ const normalizedQuestions = computed(() => {
 })
 const isToolApproval = computed(() => props.kind === 'tool_approval')
 const activeToolRequest = computed(() => props.actionRequests[activeToolIndex.value] || null)
+const descriptionIds = computed(() =>
+  [
+    isToolApproval.value && activeToolRequest.value ? summaryId : '',
+    props.error ? errorId : ''
+  ].filter(Boolean).join(' ') || undefined
+)
 const activeToolIcon = computed(() => getToolIcon(activeToolRequest.value?.name) || Wrench)
 const toolApprovalQuestion = computed(() => {
   if (activeToolRequest.value?.name === 'execute') return '是否允许执行以下命令？'
@@ -346,7 +363,11 @@ const resetForm = () => {
   activeToolIndex.value = 0
 }
 
+// 支持 field-sizing: content 时，textarea 自适应与限高由 CSS 承担，以下 JS 仅服务旧浏览器。
+const supportsFieldSizing = typeof CSS !== 'undefined' && CSS.supports('field-sizing', 'content')
+
 const adjustOtherTextareaHeight = () => {
+  if (supportsFieldSizing) return
   const textarea =
     activeQuestion.value?.answerMode === 'text' ? answerTextareaRef.value : otherTextareaRef.value
   if (!textarea) return
@@ -463,7 +484,7 @@ watch(
       nextTick(() => {
         adjustOtherTextareaHeight()
         if (isToolApproval.value) {
-          toolRejectButtonRef.value?.focus()
+          toolSecondaryButtonRef.value?.focus()
         } else {
           focusActiveQuestion()
         }
@@ -477,6 +498,12 @@ watch(
   },
   { immediate: true }
 )
+
+watch(() => props.submitDisabled, (disabled) => {
+  if (disabled && toolApproveButtonRef.value === document.activeElement) {
+    void nextTick(() => toolSecondaryButtonRef.value?.focus())
+  }
+})
 
 watch(
   normalizedQuestions,
@@ -545,7 +572,7 @@ const isCurrentQuestionAnswered = computed(() => {
 const primaryButtonText = computed(() => (isLastQuestion.value ? '提交' : '下一步'))
 
 const isPrimaryButtonDisabled = computed(() => {
-  if (isProcessing.value) return true
+  if (isProcessing.value || props.submitDisabled) return true
   if (!activeQuestion.value) return true
 
   if (isLastQuestion.value) {
@@ -576,7 +603,7 @@ const buildAnswer = () => {
 
 const handleSubmit = () => {
   if (isSubmitDisabled.value) return
-  emit('submit', buildAnswer())
+  emit('submit', buildAnswer(), props.waitpointId)
 }
 
 const handlePrimaryAction = () => {
@@ -592,11 +619,11 @@ const handlePrimaryAction = () => {
 
 const handleCancel = () => {
   if (isProcessing.value) return
-  emit('cancel')
+  emit('cancel', props.waitpointId)
 }
 
 const handleToolDecision = (decision) => {
-  if (isProcessing.value || !activeToolRequest.value) return
+  if (isProcessing.value || props.submitDisabled || !activeToolRequest.value) return
 
   const nextDecisions = { ...toolDecisions.value, [activeToolIndex.value]: decision }
   toolDecisions.value = nextDecisions
@@ -609,7 +636,7 @@ const handleToolDecision = (decision) => {
 
   emit('submit', {
     decisions: buildToolApprovalDecisions(nextDecisions, props.actionRequests.length)
-  })
+  }, props.waitpointId)
 }
 
 const toolDisplayName = (name) => TOOL_DISPLAY_NAMES[name] || '工具调用'
@@ -726,8 +753,19 @@ const formattedToolArgs = computed(() => formatToolApprovalArgs(activeToolReques
   }
 }
 
-.question-close-button {
+.question-icon-button.question-stop-button {
+  width: auto;
+  padding: 0 8px;
   margin-left: 4px;
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.approval-error {
+  margin: 0 12px 12px;
+  color: var(--color-error-700);
+  font-size: 13px;
+  overflow-wrap: anywhere;
 }
 
 .approval-header {
@@ -1101,6 +1139,8 @@ const formattedToolArgs = computed(() => formatToolApprovalArgs(activeToolReques
   resize: none;
   overflow-y: hidden;
   box-sizing: border-box;
+  /* 输入内容自适应撑高；空态与限高由 min/max-height 与 overflow 控制。 */
+  field-sizing: content;
 }
 
 .question-response-bar textarea::placeholder {
@@ -1124,6 +1164,9 @@ const formattedToolArgs = computed(() => formatToolApprovalArgs(activeToolReques
 
   textarea {
     padding-inline: 0;
+    /* 4 行内容上限（1lh 为当前行高），超限滚动；与原 JS 逐帧计算保持一致。 */
+    max-height: calc(4lh + 10px);
+    overflow-y: auto;
   }
 
   &.selected {
@@ -1147,7 +1190,8 @@ const formattedToolArgs = computed(() => formatToolApprovalArgs(activeToolReques
 
   textarea {
     min-height: 54px;
-    max-height: 112px;
+    /* 4 行内容上限（1lh 为当前行高），与原 JS 计算保持一致。 */
+    max-height: calc(4lh + 10px);
     font-size: 14px;
     overflow-y: auto;
   }

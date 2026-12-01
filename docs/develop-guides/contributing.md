@@ -1,15 +1,15 @@
 # 参与贡献
 
-欢迎提交 Bug 修复、功能改进、测试和文档。本文是 Fork → 开发 → 验证 → PR 的完整流程；只想了解仓库入口时，可以先看根目录的 [CONTRIBUTING.md](https://github.com/xerrors/Yuxi/blob/main/CONTRIBUTING.md)。
+欢迎提交 Bug 修复、功能改进，也欢迎测试和文档。本文是 Fork → 开发 → 验证 → PR 的完整流程。只想了解仓库入口时，可以先看 [CONTRIBUTING.md](https://github.com/xerrors/Yuxi/blob/main/.github/CONTRIBUTING.md)。
 
 ## 开始前
 
 - 先搜索 [Issues](https://github.com/xerrors/Yuxi/issues)，确认问题没有重复。
 - 如果任务来自 GitHub Project，读完任务描述、关联 Issue、验收标准和讨论，并确认任务已经分配给你。
 - 判断需求是否非平凡、何时需要 decision，按[工程决策记录](./decisions/README.md#何时需要)和 [Yuxi Spec Loop](./spec-loop.md)执行；需要时先在 Issue 或 [Discussions](https://github.com/xerrors/Yuxi/discussions) 对齐方案。
-- 一个 PR 解决一个清楚的问题。无关的格式化、重构和“顺手优化”请另开 PR。
+- 一个 PR 解决一个清楚的问题。无关的格式化、重构请另开 PR，“顺手优化”也请另开 PR。
 
-修改不熟悉的模块前，先读 [ARCHITECTURE.md](https://github.com/xerrors/Yuxi/blob/main/ARCHITECTURE.md)，再从真实的路由、service、repository、Schema、Compose 和测试中定位实现。源码和可执行测试比旧文档、历史 PR 或自动生成 Wiki 更可靠。
+接手不熟悉的模块时，从用户遇到的问题进入[按任务阅读机制](../mechanisms/index.md#从一个任务开始)，再沿对应入口核对当前 service、持久事实和测试。跨模块变更先读 [ARCHITECTURE.md](https://github.com/xerrors/Yuxi/blob/main/ARCHITECTURE.md) 中的进程与业务边界。
 
 ## 1. Fork、同步和建分支
 
@@ -51,13 +51,13 @@ docker compose --profile container logs --tail=100 api
 
 默认 Container 需启用 `container` profile；显式选择 Cube 时去掉该参数并先准备执行节点。`make up` 同样默认启用 Container，Cube 可用 `make COMPOSE="docker compose" up`。
 
-`frontend` 使用 Vite 热更新。`api` 与 `worker` 保留源码挂载，源码修改通过显式重启生效。重启前检查活动任务，避免中断正在执行的 Run；按改动范围选择服务，例如后端公共代码修改后运行：
+`frontend` 使用 Vite 热更新。`api` 与 `worker` 保留源码挂载，源码修改通过显式重启生效。重启前检查活动任务，避免中断正在执行的 Run。按改动范围选择服务，例如后端公共代码修改后运行：
 
 ```bash
 docker compose restart api worker
 ```
 
-修改 Compose 启动命令后，运行 `docker compose up -d --no-deps api worker` 重新创建受影响的容器；`restart` 沿用已有容器的命令。容器名由 Compose project 生成；使用 `docker compose logs api worker frontend` 查看当前槽位日志。
+修改 Compose 启动命令后，运行 `docker compose up -d --no-deps api worker` 重新创建受影响的容器；`restart` 沿用已有容器的命令。容器名由 Compose project 生成。使用 `docker compose logs api worker frontend` 查看当前槽位日志。
 
 ## 3. 实现原则
 
@@ -70,13 +70,13 @@ docker compose restart api worker
 - 修复 Bug 时先补一个能稳定复现原问题的回归测试，再改实现。
 - 新增函数或类使用简洁中文 docstring；注释说明时序、Owner、安全边界和调用义务，较长处理段可在段首概括职责与阶段，不逐行翻译代码。
 
-知识库现有管理和 executor 调度从 `KnowledgeBaseManager` 开始，后台处理与 Agent 工具从知识库 `services` 开始。修改前按[知识库源码定位](../mechanisms/knowledge-base.md#源码定位与验证)选择当前用例 Owner，再追踪具体 executor 和 repository。
+知识库管理从负责该用例的领域 service 进入，检索和处理调度由 `KnowledgeBaseManager` 选择 executor。修改前按[知识库源码定位](../mechanisms/knowledge-base.md#源码定位与验证)选择用例与验证入口。
 
 ### 后端
 
 后端代码位于 `backend/`。新增测试放在 `backend/test/unit`、`backend/test/integration` 或 `backend/test/e2e`，按测试实际依赖选择层级。测试分层、fixture 和 skip 规则见[测试规范](./testing-guidelines.md)。
 
-以下排版规则只适用于 `backend/` 的 Python。Ruff 行宽上限为 140，配置由 `backend/pyproject.toml` 拥有；行宽是上限，不是填满目标。
+以下排版规则只适用于 `backend/` 的 Python。Ruff 行宽上限为 140，配置由 `backend/pyproject.toml` 拥有；行宽是上限。行宽不是填满目标。
 
 能清楚写在一行的调用保持一行：
 
@@ -87,7 +87,7 @@ if not await repo.try_lock(turn_id):
 
 需要折行的调用按参数分行，关键字参数各占一行；参数内的集合或表达式继续按自身结构展开。只折开括号、多个参数仍挤在同一行的布局，改成清楚的单行调用或按参数分行。多行数据、有说明性注释的参数和复杂调用保留有意义的分组，不为压缩行数强行合并。
 
-不同语义阶段之间留空行，例如授权与读取、事实写入与提交、提交与投递；紧密相关的短语句放在一起。必要注释靠近约束或副作用，说明非显然的事务时序、Owner、路径边界或调用义务；较长的处理段可在段首用一句话概括该段职责与阶段。显然的赋值、条件和函数名不逐行复述。保持完整配置、SQL、prompt 与其他字符串内容不变，用等价排版改善阅读。
+不同语义阶段之间留空行，例如授权与读取之间，也包括事实写入与提交、提交与投递；紧密相关的短语句放在一起。必要注释靠近约束或副作用，说明非显然的事务时序、Owner、路径边界或调用义务；较长的处理段可在段首用一句话概括该段职责与阶段。显然的赋值、条件和函数名不逐行复述。保持完整配置、SQL、prompt 与其他字符串内容不变，用等价排版改善阅读。
 
 ### 前端
 
@@ -147,14 +147,14 @@ docker compose exec api uv run --no-sync --group test pytest test/unit -m "not s
 git diff --check
 ```
 
-如果环境、凭证或外部服务导致某项检查无法执行，在 PR 中写明命令、原因、未验证范围和剩余风险。没有默认数据不是跳过测试的理由，应由 fixture 创建资源。测试“通过”也不能替代对数据库、文件、对象、DOM 或协议结果的回读。
+如果环境、凭证或外部服务导致某项检查无法执行，在 PR 中写明命令、原因、未验证范围和剩余风险。应由 fixture 创建资源。没有默认数据不是跳过测试的理由。测试“通过”也不能替代对数据库、文件、对象、DOM 或协议结果的回读。
 
 ## 5. 提交前 Review
 
 代码变更在 commit 前必须经过独立 Review。该审阅由不继承本次实现上下文的全新会话 Reviewer Agent 执行，至少读取完整需求、decision、规范、完整 diff、源码、实际测试结果和未验证范围；维护者的确认不替代该审阅。Fork PR 由有写权限的维护者在合并前确认该审阅已经完成。Reviewer 应重点检查：
 
 1. 主路径、边界、错误处理和回归测试是否完整；
-2. 路由、服务、仓储、前端 API 和测试是否位于正确边界；
+2. 路由、服务、仓储、前端 API 和测试是否位于正确边界；涉及接口复用或新增条件分支时，按[语义边界检查](./spec-loop.md#接口复用与语义边界)核对契约与消费者；
 3. 是否引入不必要的抽象、fallback、配置或维护表面；
 4. 权限、文件隔离、事务、Run ownership 和外部副作用是否闭合；
 5. 文档是否写对当前行为，oracle 是否独立，负向案例是否能让目标缺陷变红。
@@ -179,7 +179,9 @@ git diff --check
 git diff
 ```
 
-PR 标题直接说明目标，正文说明背景、影响范围、验证命令和未验证风险。非平凡变更还要列出受影响主张、事实 Owner、决策记录、oracle、负向案例和观察边界；不要创建中央 claim ID 清单。
+PR 标题直接说明目标。正文以「简介」开头，用两到三段说明使用场景、改动原因、解决办法和可观察的变化。之后展开具体改动、影响范围以及需要审阅者关注的风险和迁移。
+
+用折叠区保留实现依据、实际验证、独立审阅、未验证范围及适用的简化或事故反馈。非平凡变更链接决策记录，并按具体行为提供证据和负向案例。在相关行为旁链接拥有该事实的代码、数据约束或契约，说明何时生效及如何观察。工程证据要求见[工程信任系统](./engineering-trust.md)。
 
 - **Bug 修复**：说明触发步骤、错误表现、根因、回归测试、数据影响和未覆盖边界。
 - **新功能**：说明用户场景、目标、非目标、设计取舍、接口/配置/迁移影响和测试结果。
@@ -192,16 +194,16 @@ PR 正文按创建方式选择模板：
 - Agent 创建的 PR 使用默认的 [Agent PR 模板](https://github.com/xerrors/Yuxi/blob/main/.github/PULL_REQUEST_TEMPLATE.md)；
 - 人工或其他非 Agent 方式创建的 PR 可使用[简化模板](https://github.com/xerrors/Yuxi/blob/main/.github/PULL_REQUEST_TEMPLATE/non-agent.md)。使用 GitHub compare 页面时增加 `template=non-agent.md` 查询参数，使用 GitHub CLI 时传入 `--template .github/PULL_REQUEST_TEMPLATE/non-agent.md`。
 
-模板复杂度不同，不改变非平凡或高风险变更的工程证据要求。来自 Fork 的 PR 默认无法读取主仓库 Secrets；不要通过修改工作流、打印环境变量或扩大权限绕过这一限制。如果验证必须依赖受保护凭证，应在 PR 中说明并由维护者执行对应检查。
+模板复杂度不同，不改变非平凡或高风险变更的工程证据要求。来自 Fork 的 PR 默认无法读取主仓库 Secrets。不要通过修改工作流、打印环境变量或扩大权限绕过这一限制。如果验证必须依赖受保护凭证，应在 PR 中说明并由维护者执行对应检查。
 
 ### 候选版本与正式发布
 
-维护者在发布前定稿版本号、changelog 和升级说明。功能更新以最近的正式 tag 为基线，例如 0.7.3 使用 `v0.7.2..HEAD`；候选版本之间的修复归并到对应功能，不单独替代完整发布说明。
+维护者在发布前定稿版本号、changelog 和升级说明。版本脚本在候选升级时只同步现有候选引用，保留正式版安装入口。正式发布时，维护者还需核对安装命令、页面说明、部署示例和更新说明中的版本，保留旧版迁移起点。功能更新以最近的正式 tag 为基线，例如 0.7.3 使用 `v0.7.2..HEAD`；候选版本之间的修复归并到对应功能，不单独替代完整发布说明。
 
-1. 在已审查的提交上创建候选 tag，例如 `v0.7.3-rc.1`，显式推送该 tag。需要对外试用时创建 GitHub Release 并标记 Pre-release。
+1. 在已审查的提交上创建候选 tag，例如 `v0.7.3.rc1`，显式推送该 tag。需要对外试用时创建 GitHub Release 并标记 Pre-release。
 2. 在 Actions 核对该 tag 的工程契约、后端单测、Ruff、Web、运行链路、依赖审计和文档构建结果；tag 检查覆盖完整范围。真实 provider 与生产备份恢复演练按[测试规范](./testing-guidelines.md)和[升级指南](../advanced/deployment.md)补充，记录未验证范围。
 3. 修复产生新提交时创建下一个候选 tag；已推送的候选 tag 保留原指向。
-4. 最终候选通过后，在同一提交新增正式 tag，并发布正式 Release。Release 正文保留相对上一正式版本的完整功能更新及升级注意事项。应用 tag 触发检查，文档站只在 main 分支推送时部署。
+4. 最终候选通过后，准备正式版本号及文档。在正式版本检查通过的提交上创建正式 tag，并发布正式 Release。Release 正文保留相对上一正式版本的完整功能更新及升级注意事项。应用 tag 触发检查，文档站只在 main 分支推送时部署。
 
 CLI 使用 `packages/yuxi-cli/package.json` 中的独立 npm 版本。修改 CLI 后至少运行：
 
@@ -213,7 +215,7 @@ npm test
 npm run pack:check
 ```
 
-需要发布 CLI 时先提交包版本和 `package-lock.json`，再对明确的提交手动运行 [Publish yuxi-cli](https://github.com/Yuchuan925/Yuxi/actions/workflows/publish-yuxi-cli.yml)。工作流使用 npm Trusted Publishing，应用 Release 不触发 npm 上传。CLI 版本未变时无需重复发布；上传失败须检查 npm 包版本和发布工作流身份。
+需要发布 CLI 时先提交包版本和 `package-lock.json`，再对明确的提交手动运行 [Publish yuxi-cli](https://github.com/xerrors/Yuxi/actions/workflows/publish-yuxi-cli.yml)。工作流使用 npm Trusted Publishing，应用 Release 不触发 npm 上传。包版本未变时无需重复发布。上传失败须检查包版本和发布工作流身份。
 
 ## 7. 文档维护
 
@@ -239,10 +241,10 @@ git diff --check
 
 ## AI 辅助开发
 
-AI 可以帮助搜索、实现、测试和整理文档，但贡献者仍对最终代码、文档、安全性和验证结果负责。不要向不受信任的服务提供 `.env`、仓库 Secret、Token、用户数据或内部地址；AI 辅助贡献和人工贡献使用相同的 Review、测试和 PR 要求。
+AI 可以帮助搜索、实现，也可以帮助测试和整理文档，但贡献者仍对最终代码、文档、安全性和验证结果负责。不要向不受信任的服务提供 `.env`、仓库 Secret、Token、用户数据或内部地址。AI 辅助贡献和人工贡献使用相同的 Review、测试和 PR 要求。
 
 ## 获取帮助
 
 - Bug 和功能讨论：[GitHub Issues](https://github.com/xerrors/Yuxi/issues)
 - 方案讨论：[GitHub Discussions](https://github.com/xerrors/Yuxi/discussions)
-- 贡献入口：[根目录 CONTRIBUTING.md](https://github.com/xerrors/Yuxi/blob/main/CONTRIBUTING.md)
+- 贡献入口：[CONTRIBUTING.md](https://github.com/xerrors/Yuxi/blob/main/.github/CONTRIBUTING.md)

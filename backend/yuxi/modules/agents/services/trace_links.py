@@ -22,7 +22,7 @@ async def get_thread_turn_trace(*, db: AsyncSession, scope: ActorScope, thread_i
 
 async def get_feedback_turn_trace(*, db: AsyncSession, scope: ActorScope, feedback_id: str) -> dict:
     """按集中反馈的真实执行关联读取轮次观测地址。"""
-    _require_trace_reader(scope)
+    scope.require_platform_feedback()
     turn = await AgentFeedbackRepository(db).get_platform_turn(feedback_id=feedback_id, scope=scope)
     if turn is None:
         raise ResourceNotFoundError("反馈不存在")

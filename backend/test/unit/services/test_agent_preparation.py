@@ -8,6 +8,7 @@ import pytest
 
 import yuxi.modules.agents.services.preparation as service
 
+from yuxi.modules.agents.scope import ActorScope
 from yuxi.modules.agents.services.preparation import (
     build_skill_manifest_entries,
     build_manifest_payload,
@@ -163,14 +164,14 @@ def test_manifest_excludes_prompts_and_secret_shaped_values():
     assert "tok-live-abcdef" not in serialized
     # 未列入直接字段的 context 值只能以 config_digest 摘要存在。
     assert manifest["config_digest"] == compute_config_digest(context)
-    assert manifest["resources"] == {"tools": ["fs"], "mcps": [], "skills": []}
+    assert manifest["resources"] == {"tools": ["fs"], "mcps": [], "skills": [], "plugins": []}
 
 
 def test_missing_code_revision_is_explicitly_unresolved():
     manifest = _manifest()
 
     assert manifest["code_revision"] == "unresolved"
-    assert manifest["manifest_version"] == 2
+    assert manifest["manifest_version"] == 3
 
 
 def test_non_string_model_spec_normalizes_to_none():
@@ -253,6 +254,9 @@ async def test_manifest_uses_prepared_context_and_persisted_overrides(monkeypatc
     monkeypatch.setattr(service, "prepare_agent_runtime_context", prepare)
     run = SimpleNamespace(
         id="run",
+        uid="user",
+        app_id="app",
+        api_key_id=123,
         turn_id="turn",
         agent_slug="agent",
         run_type=run_type,
@@ -264,7 +268,9 @@ async def test_manifest_uses_prepared_context_and_persisted_overrides(monkeypatc
         },
     )
     if context_snapshot is not None:
-        run.input_payload["context_snapshot"] = context_snapshot
+        run.input_payload["context_snapshot"] = dict(context_snapshot)
+        if context_snapshot:
+            run.input_payload["context_snapshot"]["actor_scope"] = {"uid": "forged", "app_id": "other-app", "api_key_id": 456}
     binding = SimpleNamespace(workdir_path="projects/project")
     if context_snapshot is None or not context_snapshot:
         with pytest.raises(ValueError, match="Run 缺少完整配置快照"):
@@ -279,12 +285,20 @@ async def test_manifest_uses_prepared_context_and_persisted_overrides(monkeypatc
     assert result.context is seen[0]
     assert result.context.model == result.manifest["model"]["spec"] == "chosen"
     assert result.context.tool_approval_mode == result.manifest["tool_approval_mode"] == "always_trust"
+    assert result.context._cooperation_config_snapshot["tool_approval_mode"] == "always_trust"
+    effective_config = {
+        **result.context._cooperation_config_snapshot,
+        "system_prompt": result.context.system_prompt,
+    }
+    assert result.manifest["config_digest"] == compute_config_digest(effective_config)
     assert result.context.system_prompt == f"{expected_prompt}\n\nworkspace policy"
     assert result.manifest["limits"]["model_retry_times"] == result.context.model_retry_times == 2
     assert result.manifest["resources"]["skills"][0]["preload_content_hash"] == hashlib.sha256(b"frozen skill").hexdigest()
     assert not hasattr(result.context, "is_subagent_runtime")
     assert not hasattr(result.context, "parent_thread_id")
     assert result.context.uid == "user"
+    assert result.context.actor_scope == ActorScope(uid="user", app_id="app", api_key_id=123)
+    assert "actor_scope" not in result.context._cooperation_config_snapshot
     assert (result.context.run_id, result.context.worker_id) == ("run", "owner")
 
     first_digest = result.manifest["config_digest"]
@@ -351,3 +365,13 @@ def test_retry_requires_new_manifest_fingerprint_to_match_write_once_fact():
     service._require_persisted_manifest_match(persisted, recorded=False, fingerprint="a" * 64)
     with pytest.raises(RuntimeError, match="运行资产已在重试前变化"):
         service._require_persisted_manifest_match(persisted, recorded=False, fingerprint="b" * 64)
+
+
+def test_plugin_manifest_supports_resource_only_plugins():
+    """纯资源声明不要求专属 tools 属性，也必须产生稳定执行身份。"""
+    from yuxi.modules.agents.services.preparation import build_plugin_manifest_entries
+
+    entries = build_plugin_manifest_entries({"plugins": ["abridge", "knowledge-base"]})
+    assert [entry["id"] for entry in entries] == ["abridge", "knowledge-base"]
+    assert all(len(entry["declaration_hash"]) == 64 for entry in entries)
+    assert entries[0]["declaration_hash"] != entries[1]["declaration_hash"]

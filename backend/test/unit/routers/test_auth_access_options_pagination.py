@@ -100,3 +100,17 @@ async def test_unreachable_department_returns_404(monkeypatch) -> None:
         response = await client.get("/api/auth/users/access-options", params={"department_id": 999})
 
     assert response.status_code == 404
+
+
+@pytest.mark.parametrize("count,expected_status", [(200, 200), (201, 422)])
+async def test_include_uids_limit_applies_after_deduplication(monkeypatch, count, expected_status):
+    """重复与空白 UID 不占名额，超限不进入仓储。"""
+    app, captured = _build_client(monkeypatch, ([], 0))
+    uids = [f"u{i}" for i in range(count)]
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.get("/api/auth/users/access-options", params={"include_uids": ",".join([*uids, " u0 ", ""])})
+    assert response.status_code == expected_status
+    if count == 200:
+        assert captured["uids"] == uids
+    else:
+        assert captured == {}

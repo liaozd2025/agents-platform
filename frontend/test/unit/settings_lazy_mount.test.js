@@ -81,7 +81,7 @@ test('设置路由仅挂载访问页，切换保留表单，离开重进只挂�
     const host = makeNode('root')
     const visible = ref(true)
     const router = createRouter({ history: createMemoryHistory(), routes: [
-      ...['ocr', 'account', 'apiKeys', 'agentEnv'].map((tab) => ({ path: '/' + tab, meta: { settingsTab: tab }, component: {} }))
+      ...['ocr', 'account', 'apiKeys', 'agentEnv', 'security'].map((tab) => ({ path: '/' + tab, meta: { settingsTab: tab }, component: {} }))
     ] })
     await router.push('/ocr')
     app = renderer.createApp(() => visible.value ? h(Settings) : null)
@@ -114,10 +114,18 @@ test('设置路由仅挂载访问页，切换保留表单，离开重进只挂�
     const ocr = find(host, (node) => node.props.panel === 'OCRSettingsSection')
     ocr.props.onInput({ target: { value: 'draft' } })
     const select = async (label) => {
-      const tabs = { '账户设置': 'account', 'OCR 配置': 'ocr', 'API Keys': 'apiKeys', '运行环境': 'agentEnv' }
+      const tabs = { '账户设置': 'account', 'OCR 配置': 'ocr', 'API Keys': 'apiKeys', '运行环境': 'agentEnv', '安全设置': 'security' }
       await router.push('/' + tabs[label])
       await nextTick()
     }
+    const securityPanel = () => find(host, node => node.props.panel === 'SecuritySettingsSection')
+    assert.equal(securityPanel(), undefined)
+    await select('安全设置')
+    assert.ok(securityPanel())
+    useUserStore().effectivePermissions = ['ocr:manage']
+    await nextTick()
+    assert.equal(securityPanel(), undefined)
+    useUserStore().effectivePermissions = ['system_config:manage', 'ocr:manage']
     await select('账户设置')
     assert.ok(find(host, (node) => node.props.panel === 'AccountSettingsComponent'))
     await select('OCR 配置')

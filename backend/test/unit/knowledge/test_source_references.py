@@ -85,6 +85,7 @@ async def test_query_source_metadata_reaches_turn_reference_projection(monkeypat
         get_file_info=AsyncMock(return_value={"content": "title: 文章标题\ntask_id: 42\ntype_name: 好文共享"}),
     )
     monkeypatch.setattr(tools, "knowledge_base", manager)
+    monkeypatch.setattr(tools.knowledge_documents, "get_file_info", manager.get_file_info)
     result = await tools.query_kb("kb", "正文", [{"kb_id": "kb", "name": "企业文章"}])
     sources = knowledge_reference_sources(result, "query_kb", "kb")
 

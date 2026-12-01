@@ -1,25 +1,26 @@
 <script setup>
-import { computed, onMounted, ref, watch } from 'vue'
+import { useUserStore } from '@/modules/identity'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { message, Modal } from 'ant-design-vue'
-import { Plus, RefreshCw, Trash2, SquarePen, Bot, ChevronRight } from '@lucide/vue'
+import { Trash2, SquarePen, Bot, ChevronRight, Copy } from '@lucide/vue'
 import { useRouter } from 'vue-router'
 
-import { agentApi } from '@/apis/agent_api.js'
+import { agentApi } from '@/apis/agent_api'
 import AgentEditModal from '@/modules/agents/ui/AgentEditModal.vue'
-import { isBuiltinAgent, useAgentStore } from '@/modules/agents/model/agent.js'
-import { useUserStore } from '@/modules/identity'
-import PageShoulder from '@/shared/ui/PageShoulder.vue'
+import { isBuiltinAgent, useAgentStore } from '@/modules/agents/model/agent'
+import AgentManageFilters from '@/modules/agents/ui/AgentManageFilters.vue'
+import AgentManageHeader from '@/modules/agents/ui/AgentManageHeader.vue'
+import AgentManageSplit from '@/modules/agents/ui/AgentManageSplit.vue'
 import InfoCard from '@/shared/ui/InfoCard.vue'
 import FallbackAvatar from '@/shared/ui/FallbackAvatar.vue'
+import { copyTextToClipboard } from '@/shared/lib/clipboard'
 import ExtensionCardGrid from '@/modules/extensions/ui/ExtensionCardGrid.vue'
-import { normalizeAgentBackendOption } from '@/modules/agents/model/agentConfigUtils.js'
-import { filterAndSortAgents } from '../model/agentOrder'
-import { generatePixelAvatar } from '@/shared/lib/pixelAvatar'
-import { getShareConfigLabel } from '@/modules/agents/model/shareConfig.js'
+import { normalizeAgentBackendOption } from '@/modules/agents/model/agentConfigUtils'
+import { filterAndSortAgents } from '@/modules/agents/model/agentOrder'
+import { getShareConfigLabel } from '@/modules/agents/model/shareConfig'
 
 const props = defineProps({ focusAgent: { type: String, default: '' } })
 const agentStore = useAgentStore()
-const userStore = useUserStore()
 const router = useRouter()
 const agentLoading = ref(false)
 const searchQuery = ref('')
@@ -27,7 +28,19 @@ const visibilityFilter = ref('all')
 
 const agentBackendOptions = ref([])
 const managedAgents = ref([])
+const agentPanelRef = ref(null)
 const agentEditModalRef = ref(null)
+const selectedAgentId = computed(() => agentEditModalRef.value?.inlineAgentId || '')
+
+/** 按需复制对接标识，卡片优先展示名称和用途。 */
+const copyAgentId = async (agent) => {
+  try {
+    await copyTextToClipboard(agent.agent_id)
+    message.success('智能体 ID 已复制')
+  } catch {
+    message.error('复制失败，请检查浏览器剪贴板权限')
+  }
+}
 
 const filteredAgents = computed(() => filterAndSortAgents(managedAgents.value, searchQuery.value))
 
@@ -51,19 +64,7 @@ const visibilityFilterOptions = computed(() => [
   }
 ])
 
-const agentStats = computed(() => ({
-  total: managedAgents.value.length,
-  builtin: managedAgents.value.filter(isBuiltinAgent).length,
-  manageable: managedAgents.value.filter((agent) => agent.can_manage).length,
-  global: managedAgents.value.filter(
-    (agent) => (agent.share_config?.read_scope || agent.share_config)?.access_level === 'global'
-  ).length
-}))
-const canManageAgents = computed(() => userStore.hasPermission('agent:manage'))
-const canUseAgents = computed(() => userStore.hasPermission('agent:use'))
-const canManageAgent = (agent) => canManageAgents.value && !!agent?.can_manage
-const getAgentDefaultIconSrc = (agent) => (agent.id ? generatePixelAvatar(agent.id) : '')
-
+const canManageAgent = (agent) => !!agent?.can_manage
 /** 返回智能体共享范围的简短展示文案。 */
 const getAgentShareLabel = (agent) =>
   agent?.visibility === 'private'
@@ -108,17 +109,38 @@ const handleAgentSaved = async () => {
   }
 }
 
-const openCreateAgentModal = () => {
-  agentEditModalRef.value?.openCreate()
+/** 创建沿用弹窗，先处理当前编辑草稿。 */
+const openCreateAgentModal = async () => {
+  const editor = agentEditModalRef.value
+  if (await editor?.close()) editor.openCreate()
 }
 
-const openEditAgentModal = (agent) => {
-  if (!canManageAgent(agent)) return
-  agentEditModalRef.value?.openEdit(agent)
+/** 读取下一个智能体时保留当前详情与列表。 */
+const openAgentEditor = async (agent) => {
+  const editor = agentEditModalRef.value
+  const slug = typeof agent === 'string' ? agent : agent.agent_id
+  if (!editor || slug === selectedAgentId.value) return
+  try {
+    await editor.openEdit(agent)
+  } catch (error) {
+    message.error(error.message || '打开智能体配置失败')
+  }
 }
 
+/** 详情关闭后恢复卡片焦点，筛选隐藏卡片时回到搜索框。 */
+const restoreListFocus = async (agentId) => {
+  await nextTick()
+  const panel = agentPanelRef.value
+  const cardButton = panel?.querySelector(`[data-agent-id="${CSS.escape(agentId)}"] .info-card-name:not(:disabled)`)
+  const target = cardButton || panel?.querySelector('input[aria-label="搜索智能体"]')
+  target?.focus()
+}
+
+defineExpose({ beforeLeave: () => agentEditModalRef.value?.close() ?? true })
+
+const userStore = useUserStore()
 const openAgentChat = (agent) => {
-  if (!agent?.agent_id || !agent.can_run) return
+  if (!userStore.hasPermission('agent:use') || !agent?.agent_id || !agent.can_run) return
   router.push({ name: 'AgentComp', query: { agent_id: agent.agent_id } })
 }
 
@@ -152,86 +174,94 @@ const deleteAgent = async (agent) => {
 watch(
   () => props.focusAgent,
   (slug) => {
-    if (slug && managedAgents.value.length) agentEditModalRef.value?.openEdit(slug)
+    if (slug && managedAgents.value.length) void openAgentEditor(slug)
   }
 )
 
 onMounted(async () => {
-  const results = await Promise.allSettled([canManageAgents.value ? loadAgentBackends() : null, loadAgents()])
+  const results = await Promise.allSettled([loadAgentBackends(), loadAgents()])
+  if (props.focusAgent) await openAgentEditor(props.focusAgent)
   const failedLoad = results.find((result) => result.status === 'rejected')
   if (failedLoad) {
     message.error(failedLoad.reason?.message || '加载智能体失败')
   }
 })
-
-defineExpose({
-  loading: agentLoading,
-  stats: agentStats,
-  refresh: refreshAgents
-})
 </script>
 
 <template>
-  <div class="agent-manage-panel">
-    <PageShoulder v-model:search="searchQuery" search-placeholder="搜索智能体...">
-      <template #actions>
-        <a-button
-          class="yuxi-refresh-button lucide-icon-btn"
-          @click="refreshAgents"
-          :disabled="agentLoading"
-          aria-label="刷新智能体"
-        >
-          <RefreshCw
-            :size="14"
-            class="page-shoulder-refresh-icon"
-            :class="{ 'is-spinning': agentLoading }"
-          />
-        </a-button>
-        <a-button v-if="canManageAgents" type="primary" class="lucide-icon-btn" @click="openCreateAgentModal">
-          <Plus :size="14" />
-          新增智能体
-        </a-button>
-      </template>
-    </PageShoulder>
+  <div ref="agentPanelRef" class="agent-manage-panel">
+    <AgentManageHeader
+      v-model:search="searchQuery"
+      title="智能体"
+      search-label="搜索智能体"
+      refresh-label="刷新智能体"
+      :create-label="userStore.hasPermission('agent:manage') ? '新增智能体' : ''"
+      :loading="agentLoading"
+      @refresh="refreshAgents"
+      @create="openCreateAgentModal"
+    />
 
-    <div class="agent-filter-row" role="group" aria-label="智能体范围筛选">
-      <button
-        v-for="option in visibilityFilterOptions"
-        :key="option.value"
-        type="button"
-        :class="{ active: visibilityFilter === option.value }"
-        :aria-pressed="visibilityFilter === option.value"
-        @click="visibilityFilter = option.value"
-      >
-        {{ option.label }} <span>{{ option.count }}</span>
-      </button>
-    </div>
-
-    <div v-if="!visibleAgents.length" class="agent-empty-state">
-      <a-empty
-        :image="false"
-        :description="searchQuery || visibilityFilter !== 'all' ? '没有匹配的智能体' : '暂无智能体'"
+    <AgentManageSplit list-label="智能体列表" :expanded="Boolean(selectedAgentId)">
+      <AgentManageFilters
+        v-model="visibilityFilter"
+        :options="visibilityFilterOptions"
+        aria-label="智能体范围筛选"
       />
-    </div>
 
-    <template v-else>
-      <section class="agent-group-section">
+      <div v-if="!visibleAgents.length" class="agent-empty-state">
+        <a-empty
+          :image="false"
+          :description="searchQuery || visibilityFilter !== 'all' ? '没有匹配的智能体' : '暂无智能体'"
+        />
+      </div>
+
+      <div v-else-if="selectedAgentId" class="agent-compact-list">
+        <button
+          v-for="agent in visibleAgents"
+          :key="agent.agent_id"
+          type="button"
+          class="manage-split-row"
+          :aria-current="agent.agent_id === selectedAgentId ? 'true' : undefined"
+          :disabled="!canManageAgent(agent)"
+          @click="openAgentEditor(agent)"
+        >
+          <span class="agent-row-summary">
+            <FallbackAvatar
+              :src="agent.icon"
+              :name="agent.name || agent.agent_id"
+              :seed="agent.agent_id || agent.name"
+              kind="agent"
+              :size="32"
+              shape="rounded"
+              alt=""
+            />
+            <span class="agent-row-copy">
+              <strong :title="agent.name">{{ agent.name }}</strong>
+              <small v-if="agent.description">{{ agent.description }}</small>
+            </span>
+          </span>
+          <span class="agent-row-share">{{ getAgentShareLabel(agent) }}</span>
+        </button>
+      </div>
+
+      <template v-else>
         <ExtensionCardGrid :min-width="320">
           <InfoCard
             v-for="agent in visibleAgents"
             :key="agent.agent_id"
+            :data-agent-id="agent.agent_id"
             :title="agent.name"
-            :subtitle="agent.agent_id"
+            :clickable="canManageAgent(agent)"
             :description="agent.description || '暂无描述'"
             :default-icon="Bot"
             :tags="[{ name: getAgentShareLabel(agent), color: 'gray' }]"
             class="config-card agent-card"
-            @click="canManageAgent(agent) && openEditAgentModal(agent)"
+            @click="canManageAgent(agent) && openAgentEditor(agent)"
           >
             <template #icon>
               <FallbackAvatar
                 class="agent-card-icon-image"
-                :src="agent.icon || getAgentDefaultIconSrc(agent)"
+                :src="agent.icon"
                 :name="agent.name || agent.agent_id"
                 :seed="agent.agent_id || agent.name"
                 kind="agent"
@@ -241,15 +271,19 @@ defineExpose({
               />
             </template>
 
-            <template v-if="canManageAgent(agent)" #card-more-action-corner>
+            <template #card-more-action-corner>
               <a-menu>
-                <a-menu-item key="edit" @click.stop="openEditAgentModal(agent)">
+                <a-menu-item key="copy" @click.stop="copyAgentId(agent)">
+                  <span class="lucide-menu-item"><Copy :size="14" /><span>复制 ID</span></span>
+                </a-menu-item>
+                <a-menu-item v-if="canManageAgent(agent)" key="edit" @click.stop="openAgentEditor(agent)">
                   <span class="lucide-menu-item">
                     <SquarePen :size="14" />
                     <span>编辑智能体</span>
                   </span>
                 </a-menu-item>
                 <a-menu-item
+                  v-if="canManageAgent(agent)"
                   key="delete"
                   :disabled="isBuiltinAgent(agent)"
                   :danger="!isBuiltinAgent(agent)"
@@ -263,9 +297,9 @@ defineExpose({
               </a-menu>
             </template>
 
-            <template v-if="canUseAgents" #tag-actions>
+            <template #tag-actions>
               <a-button
-                v-if="agent.can_run"
+                v-if="agent.can_run && userStore.hasPermission('agent:use')"
                 type="text"
                 size="small"
                 class="agent-chat-entry"
@@ -277,21 +311,68 @@ defineExpose({
             </template>
           </InfoCard>
         </ExtensionCardGrid>
-      </section>
-    </template>
-
-    <AgentEditModal
-      ref="agentEditModalRef"
-      :backend-options="agentBackendOptions"
-      @saved="handleAgentSaved"
-    />
+      </template>
+      <template #detail>
+        <AgentEditModal
+          ref="agentEditModalRef"
+          :backend-options="agentBackendOptions"
+          inline
+          @saved="handleAgentSaved"
+          @detail-closed="restoreListFocus"
+        />
+      </template>
+    </AgentManageSplit>
   </div>
 </template>
 
 <style lang="less" scoped>
 .agent-manage-panel {
-  height: 100%;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
   min-height: 0;
+}
+
+.agent-compact-list {
+  display: grid;
+  gap: 4px;
+  padding: 8px 12px;
+}
+
+.agent-row-summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.agent-row-copy {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+
+  strong,
+  small {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  strong {
+    color: var(--gray-900);
+    font-size: 13px;
+    font-weight: 600;
+  }
+
+  small {
+    color: var(--gray-600);
+    font-size: 12px;
+  }
+}
+
+.agent-row-share {
+  color: var(--gray-500);
+  font-size: 11px;
 }
 
 .agent-empty-state {
@@ -300,49 +381,6 @@ defineExpose({
   justify-content: center;
   padding: 100px 20px;
   text-align: center;
-}
-
-.agent-group-section + .agent-group-section {
-  padding-top: 2px;
-}
-
-.agent-filter-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 12px var(--page-padding) 0;
-  flex-wrap: wrap;
-
-  button {
-    display: inline-flex;
-    min-height: 32px;
-    padding: 0 12px;
-    border: 0;
-    border-radius: 7px;
-    background: transparent;
-    color: var(--gray-500);
-    font: inherit;
-    font-size: 12px;
-    cursor: pointer;
-    align-items: center;
-    gap: 5px;
-
-    &:hover,
-    &.active {
-      background: var(--gray-50);
-      color: var(--gray-900);
-    }
-
-    &:focus-visible {
-      outline: 2px solid var(--main-color);
-      outline-offset: 2px;
-    }
-
-    span {
-      color: var(--gray-400);
-      font-variant-numeric: tabular-nums;
-    }
-  }
 }
 
 .agent-card-icon-image {
@@ -385,19 +423,6 @@ defineExpose({
   &:focus-visible {
     outline: 2px solid var(--main-200);
     outline-offset: 2px;
-  }
-}
-
-.spinning {
-  animation: spin 1s linear infinite;
-}
-
-@keyframes spin {
-  from {
-    transform: rotate(0deg);
-  }
-  to {
-    transform: rotate(360deg);
   }
 }
 </style>

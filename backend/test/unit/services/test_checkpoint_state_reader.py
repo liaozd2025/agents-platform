@@ -69,7 +69,7 @@ async def test_checkpoint_reader_keeps_complete_snapshot_and_recovers_interrupt(
     config = {"configurable": {"thread_id": "thread"}}
     await graph.ainvoke({"messages": [HumanMessage(content="start")], "artifacts": ["saved.txt"]}, config)
 
-    values, pending = await svc._read_checkpoint_state(uid="user", thread_id="thread")
+    _checkpoint_id, values, pending = await svc._read_checkpoint_state(uid="user", thread_id="thread")
     snapshot = await graph.aget_state(config)
     assert values["artifacts"] == ["saved.txt"]
     assert snapshot.values["artifacts"] == ["saved.txt", "pending.txt"]
@@ -77,7 +77,7 @@ async def test_checkpoint_reader_keeps_complete_snapshot_and_recovers_interrupt(
     assert values["messages"][0].content == "start"
 
     await graph.ainvoke(Command(resume="approved"), config)
-    values, pending = await svc._read_checkpoint_state(uid="user", thread_id="thread")
+    _checkpoint_id, values, pending = await svc._read_checkpoint_state(uid="user", thread_id="thread")
     assert pending is None
     assert values["messages"][-1].content == "approved"
     assert values["artifacts"] == ["saved.txt", "pending.txt"]
@@ -85,7 +85,7 @@ async def test_checkpoint_reader_keeps_complete_snapshot_and_recovers_interrupt(
 
 async def test_checkpoint_reader_missing_thread_is_empty(checkpoint_reader):
     """尚无 checkpoint 的线程返回空视图。"""
-    assert await svc._read_checkpoint_state(uid="user", thread_id="missing") == ({}, None)
+    assert await svc._read_checkpoint_state(uid="user", thread_id="missing") == (None, {}, None)
 
 
 async def test_checkpoint_reader_keeps_next_human_interrupt_after_resume(checkpoint_reader):
@@ -106,12 +106,12 @@ async def test_checkpoint_reader_keeps_next_human_interrupt_after_resume(checkpo
     config = {"configurable": {"thread_id": "questions"}}
     await graph.ainvoke({"messages": [HumanMessage(content="start")]}, config)
     await graph.ainvoke(Command(resume="first answer"), config)
-    _values, pending = await svc._read_checkpoint_state(uid="user", thread_id="questions")
+    _checkpoint_id, _values, pending = await svc._read_checkpoint_state(uid="user", thread_id="questions")
     assert len(pending) == 1
     assert pending[0].value == {"questions": [{"question_id": "second", "question": "第二题？"}]}
     assert _extract_interrupts(await graph.aget_state(config)) == pending
     await graph.ainvoke(Command(resume="second answer"), config)
-    values, pending = await svc._read_checkpoint_state(uid="user", thread_id="questions")
+    _checkpoint_id, values, pending = await svc._read_checkpoint_state(uid="user", thread_id="questions")
     assert pending is None and values["messages"][-1].content == "second answer"
 
 
@@ -154,13 +154,14 @@ async def test_state_view_reads_persisted_fields_without_agent_runtime(checkpoin
         status="active",
         parent_thread_id=None,
         project_id="missing-project",
+        agent_state_view=None,
     )
     _patch_state_view_repositories(monkeypatch, session=session)
     monkeypatch.setattr(svc, "tree_snapshot", AsyncMock(return_value={"sessions": []}))
     response = await svc.get_agent_state_view(
         thread_id="thread",
         current_user=SimpleNamespace(uid="user"),
-        db=None,
+        db=SimpleNamespace(commit=AsyncMock()),
         include_relations=include_relations,
     )
     assert response["agent_state"] == {key: payload[key] for key in ("artifacts", "cooperation", "token_usage", "warnings")}
@@ -194,6 +195,42 @@ async def test_state_view_rejects_missing_or_invisible_thread_before_checkpoint(
     assert isinstance(exc.value, ResourceNotFoundError)
 
 
+async def test_state_view_releases_read_transaction_before_checkpoint(monkeypatch):
+    """负向守卫：授权与 Run 读完成后、进入 checkpoint 全量读前，请求级读事务必须已结束。"""
+    events: list[str] = []
+
+    async def commit():
+        events.append("commit")
+
+    async def read(*, uid, thread_id):
+        events.append("checkpoint")
+        return None, {}, None
+
+    session = SimpleNamespace(id=1, uid="user", app_id=None, status="active", parent_thread_id=None, project_id="p1", agent_state_view=None)
+
+    async def get_session(_thread_id):
+        events.append("session-read")
+        return session
+
+    async def get_latest_run(_thread_id, _uid):
+        events.append("run-read")
+        return None
+
+    monkeypatch.setattr(svc, "SessionRepository", lambda _db: SimpleNamespace(get_session_by_thread_id=get_session))
+    monkeypatch.setattr(svc, "AgentRunRepository", lambda _db: SimpleNamespace(get_latest_run_by_thread_for_user=get_latest_run))
+    monkeypatch.setattr(svc, "_read_checkpoint_state", read)
+
+    await svc.get_agent_state_view(
+        thread_id="thread",
+        current_user=SimpleNamespace(uid="user"),
+        db=SimpleNamespace(commit=commit),
+        include_relations=False,
+    )
+
+    # 提交既不能缺席，也不能早于两次 SELECT（否则授权读取又开新事务，缺陷原样复活）。
+    assert events == ["session-read", "run-read", "commit", "checkpoint"], "读事务未在 checkpoint 读取前正确结束"
+
+
 @pytest.mark.parametrize("turn_status", ["waiting", "cancelled"])
 async def test_get_agent_state_view_returns_interrupt_only_for_waiting_owner(monkeypatch: pytest.MonkeyPatch, turn_status):
     thread_id = "thread-1"
@@ -201,7 +238,7 @@ async def test_get_agent_state_view_returns_interrupt_only_for_waiting_owner(mon
     async def _read_checkpoint_state(*, uid, thread_id):
         assert uid == "user-1"
         assert thread_id == "thread-1"
-        return {}, [
+        return None, {}, [
             SimpleNamespace(
                 value={
                     "action_requests": [{"name": "execute", "args": {"command": "pytest -q"}}],
@@ -219,6 +256,7 @@ async def test_get_agent_state_view_returns_interrupt_only_for_waiting_owner(mon
         parent_thread_id=None,
         project_id="11111111-1111-4111-8111-111111111111",
         extra_metadata={"model_spec": "provider:agent_session-model"},
+        agent_state_view=None,
     )
     latest_run = SimpleNamespace(
         id="run-1",
@@ -233,7 +271,7 @@ async def test_get_agent_state_view_returns_interrupt_only_for_waiting_owner(mon
     result = await svc.get_agent_state_view(
         thread_id=thread_id,
         current_user=SimpleNamespace(uid="user-1"),
-        db=object(),
+        db=SimpleNamespace(commit=AsyncMock()),
     )
 
     if turn_status == "cancelled":

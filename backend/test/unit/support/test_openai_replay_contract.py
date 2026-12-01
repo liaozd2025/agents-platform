@@ -29,7 +29,7 @@ def test_replay_requires_whole_ordered_multimodal_batch(mutation):
     body = {
         "model": "deterministic-chat",
         "stream": True,
-        "messages": [{"role": "system", "content": "# 图片生成技能"}, *users],
+        "messages": [{"role": "system", "content": "# 对话组件"}, *users],
         "tools": [{"type": "function", "function": {"name": "present_artifacts"}}],
     }
     expected = {
@@ -56,7 +56,7 @@ def test_replay_checks_each_input_attachment_anchor(marker, context, error):
         "model": "deterministic-chat",
         "stream": True,
         "messages": [
-            {"role": "system", "content": "# 图片生成技能"},
+            {"role": "system", "content": "# 对话组件"},
             {"role": "user", "content": f"DETERMINISTIC_AGENT_E2E_OK DETERMINISTIC_ATTACHMENT_ANCHOR:{marker} {context}"},
         ],
         "tools": [{"type": "function", "function": {"name": "present_artifacts"}}],
@@ -73,12 +73,12 @@ def test_replay_handles_many_unterminated_attachment_tags_with_bounded_work(kind
         "model": "deterministic-chat",
         "stream": True,
         "messages": [
-            {"role": "system", "content": "# 图片生成技能"},
+            {"role": "system", "content": "# 对话组件"},
             {"role": "user", "content": f"DETERMINISTIC_AGENT_E2E_OK {marker} " + "<attachment_context>" * 25_000},
         ],
         "tools": [{"type": "function", "function": {"name": "present_artifacts"}}],
     }
-    expected = "attachment_anchor_missing" if kind == "anchor" else "future_attachment_in_current_input"
+    expected = "attachment_anchor_missing" if kind == "anchor" else None
     assert validate_request("Bearer ci-replay-key", body) == expected
 
 
@@ -121,7 +121,7 @@ def test_replay_rejects_invalid_model_contract(authorization, change, expected_e
         "model": "deterministic-chat",
         "stream": True,
         "messages": [
-            {"role": "system", "content": "# 图片生成技能"},
+            {"role": "system", "content": "# 对话组件"},
             {"role": "user", "content": "DETERMINISTIC_AGENT_E2E_OK"},
         ],
         "tools": [{"type": "function", "function": {"name": "present_artifacts"}}],
@@ -135,7 +135,7 @@ def test_replay_rejects_unexpected_tool_result():
         "model": "deterministic-chat",
         "stream": True,
         "messages": [
-            {"role": "system", "content": "# 图片生成技能"},
+            {"role": "system", "content": "# 对话组件"},
             {"role": "user", "content": "DETERMINISTIC_AGENT_E2E_OK"},
             {"role": "tool", "tool_call_id": "call-preloaded-tool", "content": "unexpected result"},
         ],
@@ -150,13 +150,13 @@ def test_replay_rejects_changed_bound_root_for_prepared_run():
         "model": "deterministic-chat",
         "stream": True,
         "messages": [
-            {"role": "system", "content": "# 图片生成技能\nBOUND_SKILL_bbbb"},
+            {"role": "system", "content": "# 对话组件\nBOUND_SKILL_bbbb"},
             {"role": "user", "content": "DETERMINISTIC_AGENT_E2E_OK DETERMINISTIC_BOUND_ROOT:aaaa"},
         ],
         "tools": [{"type": "function", "function": {"name": "present_artifacts"}}],
     }
     assert validate_request("Bearer ci-replay-key", body) == "bound_root_snapshot_mismatch"
-    body["messages"][0]["content"] = "# 图片生成技能\nBOUND_SKILL_aaaa"
+    body["messages"][0]["content"] = "# 对话组件\nBOUND_SKILL_aaaa"
     assert validate_request("Bearer ci-replay-key", body) is None
 
 
@@ -166,7 +166,7 @@ def test_replay_requires_imported_mcp_tool_in_creation_flow():
         "model": "deterministic-chat",
         "stream": True,
         "messages": [
-            {"role": "system", "content": "# 图片生成技能"},
+            {"role": "system", "content": "# 对话组件"},
             {"role": "user", "content": "DETERMINISTIC_AGENT_E2E_OK DETERMINISTIC_CREATE_MCP"},
         ],
         "tools": [{"type": "function", "function": {"name": "present_artifacts"}}],
@@ -177,71 +177,27 @@ def test_replay_requires_imported_mcp_tool_in_creation_flow():
 
 
 @pytest.mark.parametrize(
-    "mutation, expected",
+    ("context", "error"),
     [
-        ("missing_tool", "office_parser_missing"),
-        ("missing_text", "office_parser_result_missing"),
-        ("missing_path", "office_parser_result_missing"),
-        ("wrong_call", "office_parser_result_missing"),
-        ("valid", None),
+        ("", None),
+        ("<attachment_context></attachment_context>", None),
+        ("<attachment_context>current.txt</attachment_context>", None),
+        ("<attachment_context>batch-1.txt</attachment_context>", "future_attachment_in_current_input"),
+        (
+            "<attachment_context>batch-1.txt</attachment_context><attachment_context>current.txt</attachment_context>",
+            "future_attachment_in_current_input",
+        ),
     ],
 )
-def test_office_replay_requires_real_parser_text_path_and_call_identity(mutation, expected):
-    """Office 模型替身只接受真正解析结果，错误文本不能伪装成成功。"""
-    import json
-
+def test_replay_allows_empty_attachment_context_but_rejects_forbidden_files(context, error):
+    """当前输入可以没有附件，禁止文件出现在任一附件上下文仍须拒绝。"""
     body = {
         "model": "deterministic-chat",
         "stream": True,
         "messages": [
-            {"role": "system", "content": "# 图片生成技能"},
-            {"role": "user", "content": "DETERMINISTIC_AGENT_E2E_OK DETERMINISTIC_OFFICE_PATH:/home/user/workspace/report.docx"},
+            {"role": "system", "content": "# 对话组件"},
+            {"role": "user", "content": f"DETERMINISTIC_AGENT_E2E_OK DETERMINISTIC_ATTACHMENT_ABSENT:batch-1.txt {context}"},
         ],
-        "tools": [{"type": "function", "function": {"name": "ocr_parse_file"}}],
+        "tools": [{"type": "function", "function": {"name": "present_artifacts"}}],
     }
-    result = {"preview": "Office backend content 37", "parsed_path": "/home/user/workspace/outputs/ocr/result/document.md"}
-    if mutation == "missing_tool":
-        body["tools"] = []
-    elif mutation == "missing_text":
-        result["preview"] = "error"
-    elif mutation == "missing_path":
-        result["parsed_path"] = ""
-    body["messages"].append(
-        {"role": "tool", "tool_call_id": "wrong" if mutation == "wrong_call" else "call-office-parser", "content": json.dumps(result)}
-    )
-    assert validate_request("Bearer ci-replay-key", body) == expected
-
-
-def test_office_replay_http_requests_parser_then_returns_verified_answer():
-    """通过实际 HTTP 和 SSE 确认解析前后阶段，复用同一确定性协议。"""
-    import httpx
-    import json
-    from test.support.openai_replay_server import ReplayHandler, serve_replay_handler
-
-    body = {
-        "model": "deterministic-chat",
-        "stream": True,
-        "messages": [
-            {"role": "system", "content": "# 图片生成技能"},
-            {"role": "user", "content": "DETERMINISTIC_AGENT_E2E_OK DETERMINISTIC_OFFICE_PATH:/home/user/workspace/report.docx"},
-        ],
-        "tools": [{"type": "function", "function": {"name": "ocr_parse_file"}}],
-    }
-    with serve_replay_handler(ReplayHandler, host="127.0.0.1", api_host="127.0.0.1") as url:
-        with httpx.Client(base_url=url, trust_env=False) as client:
-            response = client.post("/chat/completions", headers={"Authorization": "Bearer ci-replay-key"}, json=body)
-            assert response.status_code == 200 and '"name": "ocr_parse_file"' in response.text
-            body["messages"].append(
-                {
-                    "role": "tool",
-                    "tool_call_id": "call-office-parser",
-                    "content": json.dumps(
-                        {
-                            "preview": "Office backend content 37",
-                            "parsed_path": "/home/user/workspace/outputs/ocr/report/document.md",
-                        }
-                    ),
-                }
-            )
-            response = client.post("/chat/completions", headers={"Authorization": "Bearer ci-replay-key"}, json=body)
-            assert response.status_code == 200 and "DETERMINISTIC_AGENT_E2E_OK" in response.text
+    assert validate_request("Bearer ci-replay-key", body) == error

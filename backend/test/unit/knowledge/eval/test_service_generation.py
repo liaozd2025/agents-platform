@@ -5,6 +5,7 @@ import pytest
 
 from yuxi.modules.knowledge.evaluation import service as eval_service_module
 from yuxi.modules.knowledge.evaluation.service import EvaluationService, build_evaluation_run_name
+from yuxi.shared.errors import InvalidInputError
 
 
 class FakeEvaluationRepository:
@@ -152,8 +153,9 @@ async def test_list_runs_preserves_persisted_business_state_without_read_side_re
         async def list_runs(self, kb_id):
             return [run]
 
-        async def update_run(self, run_id, data):
-            self.updated_run = (run_id, data)
+        async def update_run_in_session(self, session, run_id, data):
+            """在读取路径尝试写入时失败。"""
+            raise AssertionError("读取评估运行历史时不应写入持久状态")
 
     class FailedBackgroundJobRepository:
         async def list_by_payload_values(self, **kwargs):
@@ -176,7 +178,7 @@ async def test_list_runs_preserves_persisted_business_state_without_read_side_re
 
     assert result[0]["status"] == "running"
     assert result[0]["metrics"] == {}
-    assert not hasattr(service.eval_repo, "updated_run")
+    assert run.status == "running"
 
 
 def test_build_evaluation_run_name_uses_eval_date_hash_format():
@@ -214,3 +216,35 @@ async def test_run_evaluation_saves_custom_name(job_submission):
     assert repo.created_run["name"] == "回归评估"
     assert repo.created_run["retrieval_config"]["top_k"] == 3
     assert repo.created_run["retrieval_config"]["answer_llm"] == "test:model"
+
+
+@pytest.mark.asyncio
+async def test_run_evaluation_rejects_retrieval_override_outside_schema(job_submission, monkeypatch):
+    """评估启动不能把超限 top_k 写进后续会原样展开的检索配置。"""
+
+    monkeypatch.setattr(
+        "yuxi.modules.knowledge.implementations.milvus.model_cache.get_all_specs",
+        lambda _kind=None: [],
+    )
+    repo = FakeEvaluationRepository()
+    repo.dataset = SimpleNamespace(
+        dataset_id="dataset_1",
+        kb_id="db_1",
+        name="dataset",
+        item_count=2,
+        build_metadata={"status": "completed"},
+    )
+    service = EvaluationService()
+    service.eval_repo = repo
+    service.kb_repo = FakeKnowledgeBaseRepository()
+
+    with pytest.raises(InvalidInputError, match="超出允许范围"):
+        await service.run_evaluation(
+            kb_id="db_1",
+            dataset_id="dataset_1",
+            model_config={"final_top_k": 1000, "answer_llm": "test:model"},
+            created_by="user_1",
+        )
+
+    assert "published" not in job_submission
+    assert repo.created_run is None

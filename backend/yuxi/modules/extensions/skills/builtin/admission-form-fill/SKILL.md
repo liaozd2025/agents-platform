@@ -3,7 +3,6 @@ name: admission-form-fill
 slug: admission-form-fill
 description: "自动化填写医院药品「入院申请表 / 新药引进申请表 / 药品引进申请表」。以产品事实表为首选数据源：先调用 query_product_facts 一次性获取目标产品的全部基础资料（通用名、剂型、规格、包装、成份、用法用量、有效期、批准文号、生产企业、贮藏等），禁止逐字段检索向量库；事实表缺项时才回退知识库检索并核验原文。流程：药名确认 → 模板扫描 A/B/C 分类 → 取证填写 → 工作副本写回 → 回读质检。当用户要求填写入院申请表时使用。"
 version: "2026.10.15"
-tool_dependencies: ["query_product_facts", "list_kbs", "query_kb", "find_kb_document", "open_kb_document", "search_file", "list_report_templates", "get_report_template", "fill_report_template"]
 ---
 
 # 入院申请表自动化填报 SOP（本地项目版）
@@ -11,7 +10,7 @@ tool_dependencies: ["query_product_facts", "list_kbs", "query_kb", "find_kb_docu
 > **核心原则**：
 > - **Skill** = 标准作业流程 (SOP) + 业务判断规则 + 知识库使用规范。
 > - **数据源优先级（硬性）**：① **产品事实表**（`query_product_facts`，一次查询返回全部基础事实）→ ② **项目知识库检索**（`query_kb` 等，仅用于事实表缺项与 B 类循证证据）→ ③ 用户提供的材料。**严禁公网搜索、模型记忆编造任何客观事实。**
-> - **宿主要求**：可读写 Word 文件（沙盒内用 terminal + python-docx）；会话已启用知识库技能（含 `query_product_facts` 工具）。
+> - **宿主要求**：可读写 Word 文件（沙盒内用 terminal + python-docx）；先激活入院申请表插件以使用报表工具。需要检索知识库时，另行加载已授权的知识库插件。
 
 ---
 

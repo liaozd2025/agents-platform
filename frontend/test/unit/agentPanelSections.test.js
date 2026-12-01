@@ -4,6 +4,8 @@ import test from 'node:test'
 
 import {
   FILE_TREE_SECTION,
+  START_SECTION,
+  WORKSPACE_TREE_SECTION,
   closeAgentPanelSection,
   shouldPollAgentPanelFilesystem,
   upsertAgentPanelSection
@@ -28,6 +30,14 @@ test('关闭活动 Tab 后激活相邻项', () => {
     sections: [sections[0], sections[2]],
     activeKey: 'session:b'
   })
+})
+
+test('关闭最后一个文件标签后回到唯一的开始页', () => {
+  assert.deepEqual(closeAgentPanelSection([FILE_TREE_SECTION], FILE_TREE_SECTION.key, FILE_TREE_SECTION.key), {
+    sections: [START_SECTION],
+    activeKey: START_SECTION.key
+  })
+  assert.deepEqual(upsertAgentPanelSection([START_SECTION], START_SECTION), [START_SECTION])
 })
 
 test('normalizePreviewResponse 正确解析 JSON 预览结构而不把 raw payload 当纯文本', async () => {
@@ -100,13 +110,19 @@ test('暂停队列仍有请求时禁用上下文压缩', () => {
   const position = source.indexOf('<ContextUsagePanel')
   const action = source.slice(position, source.indexOf('/>', position))
   const panel = readFileSync(new URL('../../src/modules/session/ui/ContextUsagePanel.vue', import.meta.url), 'utf8')
-  const handler = source.slice(
-    source.indexOf('const handleContextCompression'),
-    source.indexOf('// 发送或中断')
+  const threadView = readFileSync(
+    new URL('../../src/modules/session/ui/SessionThreadView.vue', import.meta.url),
+    'utf8'
+  )
+  const handler = threadView.slice(
+    threadView.indexOf('const handleContextCompression'),
+    threadView.indexOf('const handleSendOrStop')
   )
 
-  assert.match(action, /:compression-disabled="[^"]*hasQueuedInputs/s)
+  assert.match(action, /:compression-disabled="mainThread\?\.compressionDisabled \?\? true"/)
   assert.match(panel, /:disabled="compressing \|\| compressionDisabled"/)
+  const disabled = threadView.slice(threadView.indexOf('compressionDisabled:'), threadView.indexOf('compressContext:'))
+  assert.match(disabled, /hasQueuedInputs\.value/)
   assert.match(handler, /hasQueuedInputs\.value/)
 })
 
@@ -120,6 +136,7 @@ test('文件树仅在页面可见的运行期文件视图中轮询', () => {
   }
 
   assert.equal(shouldPollAgentPanelFilesystem(base), true)
+  assert.equal(shouldPollAgentPanelFilesystem({ ...base, activeSection: WORKSPACE_TREE_SECTION }), false)
   assert.equal(shouldPollAgentPanelFilesystem({ ...base, panelOpen: false }), false)
   assert.equal(shouldPollAgentPanelFilesystem({ ...base, pageVisible: false }), false)
   assert.equal(shouldPollAgentPanelFilesystem({ ...base, streaming: false }), false)
@@ -142,13 +159,4 @@ test('文件树仅在页面可见的运行期文件视图中轮询', () => {
     }),
     false
   )
-})
-
-test('文件面板默认打开个人空间目录', () => {
-  const source = readFileSync(
-    new URL('../../src/modules/session/ui/workspace/AgentPanel.vue', import.meta.url),
-    'utf8'
-  )
-
-  assert.match(source, /const activeTreeScope = ref\('workspace'\)/)
 })

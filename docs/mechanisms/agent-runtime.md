@@ -19,15 +19,15 @@ flowchart LR
 
 worker 在取得 lease 并校验输入后，从 Input 冻结的可配置 Context 装配 Run 模型与审批模式、当前运行身份和 Workdir。准备期间持续续租，manifest 从准备结果派生并提交；固化失败时执行不开始。chat/resume 流和 BaseAgent 传递同一个 Context，构图只消费已准备的资源与 Skill 内容。当前 Agent 的专属 Skill 自动加入预加载，系统提示词继续生效；执行边界复查权限，保留本 Run 的专属根文本，中途新增绑定在下一 Run 加载。执行流复查 Agent 可见性，后端发生变化时显式失败。
 
-执行流要求明确的 Thread、Turn 和 Run 身份，并检查 Thread 及其 Project 属于当前用户、APP 和 Agent 作用域。缺失身份、归属不一致或资源已归档时显式失败。Thread 创建和用户消息写入由接入用例负责；流中的 init 消息用于展示已经保存的输入。
+执行流要求明确的 Thread、Turn 和 Run 身份，并检查 Thread 及其 Project 属于当前用户、APP 和 Agent 作用域。缺失身份、归属不一致或资源已归档时显式失败。接入用例创建 Thread 并保存 Input，调度消费事务创建用户 Message。客户端通过 Input 与公开 Items 读取已保存的输入。
 
-运行入口读取用户工作区的 `agents/AGENTS.md` 和 `agents/USER.md`，把非空内容追加到系统提示词；文件不存在或不可读不会阻断运行，每个文件最多读取 64 KiB。`prepare_agent_runtime_context` 按当前用户权限过滤工具、知识库、MCP、Skills，并展开 Skill 依赖。准备结果仅属于该 Context 对象，独立执行入口对新 Context 显式准备；`get_graph(context)` 创建模型、工具和中间件。LangGraph state 保存消息、待办、产物、协作消息消费位置和用量，checkpoint 只使用 PostgreSQL。
+运行入口读取用户工作区的 `agents/AGENTS.md` 和 `agents/USER.md`，把非空内容追加到系统提示词；文件不存在或不可读不会阻断运行，每个文件最多读取 64 KiB。`prepare_agent_runtime_context` 按当前用户权限解析工具、知识库、MCP、普通 Skills 和显式选择插件的配套内容。准备结果仅属于该 Context 对象，独立执行入口对新 Context 显式准备；`get_graph(context)` 创建模型、工具和中间件。LangGraph state 保存消息、待办、产物、插件激活、协作消息消费位置和用量，checkpoint 只使用 PostgreSQL。
 
 API/worker 不信任浏览器内存中的完整配置。请求可以提供受限的单次覆盖值，例如模型或工具审批模式；配置快照也不能替代实时授权。
 
-状态查询在 Session 与 Workdir 授权后读取 PostgreSQL checkpointer 的根 namespace，返回最近完整快照及同批 pending writes 中的中断，仅在最新 Run 为 `interrupted` 时展示审批。读取不创建 Context 或模型，业务 pending writes 的合并由执行图完成。文件面板经文件系统接口读取当前 Workdir。
+HTTP `/state` 按用户和 APP 校验 Thread 归属，返回警告、产物和用量。命中 `agent_state_view` 要求投影的 checkpoint ID 与 PostgreSQL 最新根 checkpoint 一致。如果已有 Run，最新 Run 还须进入终态并与投影的 Run ID 匹配。缓存未命中时读取根 checkpoint 的完整快照及同批 pending writes 中的中断。读取到 checkpoint 且最新 Run 已终止时，尝试回填投影。中断展示仍要求最新 Run 为 `interrupted`，且 Turn 的状态为 `waiting`、当前 Run 和等待点均与该 Run 匹配。文件面板经文件系统接口读取当前 Workdir。
 
-HTTP 状态查询提供待办、产物和用量，Turn SSE 提供执行增量；`/api/v1/agents/sessions/{thread_id}/cooperation` 从持久关系批量读取成员、最新 Turn 和输入队列，不读取 checkpoint 或结果正文。同一 Thread 的页面与侧栏共享历史、状态、流订阅和 Input 观察器，最后一个观察视图卸载时释放订阅。终态和 resync 触发新的历史读取，结果归属以持久快照为准。
+Thread SSE 提供执行增量和生命周期变化。`/api/v1/agents/sessions/{thread_id}/cooperation` 从持久关系批量读取成员、最新 Turn 和输入队列。同一 Thread 的页面与侧栏共享历史、状态、流订阅和 Input 观察器，最后一个观察视图卸载时释放订阅。终态和 resync 触发新的历史读取，结果归属以持久快照为准。
 
 `sessionRuntime` 拥有前端每 Thread 的共享观察、恢复与命令，`useAgentThreadState` 创建运行版本、协作等待及审批提交等状态的确定初值；清理后重新观察使用新的独立状态。
 
@@ -64,13 +64,13 @@ completed Turn 的最终回答存在有效知识库或网页检索内容时，We
 | LangGraph state | Graph 执行和中间件 | 当前 checkpoint thread |
 | PostgreSQL Input/Receipt/Turn/Run/Message | 接收服务、调度器和 worker 提交 | 业务接收、执行与最终结果 |
 
-`skill_runtime_snapshot` 中的授权 Skill、依赖和预加载内容在 Context 准备时派生；中间件在运行期间维护 token 等状态。身份与运行标记由 worker 注入，持久 Agent 配置通过 `update_config` 仅装载 configurable 字段。接入和执行使用同一装载规则。运行事件的模型、审批与 Workdir 元数据从准备后的 Context 投影。
+`skill_runtime_snapshot` 中的授权 Skill、预加载内容和插件入口正文在 Context 准备时派生；中间件在运行期间维护 token 等状态。身份与运行标记由 worker 注入，持久 Agent 配置通过 `update_config` 仅装载 configurable 字段。接入和执行使用同一装载规则。运行事件的模型、审批与 Workdir 元数据从准备后的 Context 投影。
 
-Context 在 dataclass 中声明 Skill 快照、MCP 来源、本地和 middleware 注册集合及 MCP 禁用集合，均不进入可配置 schema 或接收快照。`resolve_configured_runtime_tools` 完成本地及 MCP 来源装配，shipping graph 收集 middleware 工具名；动态 Skill MCP 加载延续同一来源记录。模型与工具执行只接受已记录且当前获授权的来源，缺失装配和未知工具名均拒绝。`disabled_mcp_tools` 保存服务器当前禁用的工具名。
+Context 在 dataclass 中声明 Skill 快照、MCP 来源、本地和 middleware 注册集合及 MCP 禁用集合，均不进入可配置 schema 或接收快照。`resolve_configured_runtime_tools` 完成本地及 MCP 来源装配，shipping graph 收集 middleware 工具名；动态插件 MCP 加载延续同一来源记录。模型与工具执行只接受已记录且当前获授权的来源，缺失装配和未知工具名均拒绝。`disabled_mcp_tools` 保存服务器当前禁用的工具名。
 
 会话创建时保存完整可配置 Context，模型依次取创建显式值、Agent 配置和系统默认，空会话也验证有效模型。保存的 Agent 与系统默认值修改不改变已有会话。每个时点以完整 `context_snapshot` 为唯一配置来源；执行拒绝缺失快照，不从 metadata 或最新 Agent 补值。Session 更新与输入接收共用会话锁，后接收的 Input 复制更新后的配置，已接收输入保持原快照。单次 follow-up 覆盖随消息原子持久化；活动 steer 与等待恢复继承当前 Run 的配置；空闲 steer 合批采用首个 Input 的冻结配置和来源，其他 Input 配置只保留审计。运行身份不进入快照，`all` 或固定列表保存资源选择意图，实际资源授权在准备和执行时解析。协作会话继承派发方实际模型和能力配置，显式选择其他 Agent 时保存目标配置；模型历史、checkpoint 和附件上下文各自独立。
 
-manifest v2 的配置摘要来自准备后的可配置字段，包含模型覆盖、schema 默认值和工作区提示词，排除用户、线程、worker 等运行身份。Skill 条目的来源、版本与哈希来自首次授权解析；预加载内容另保存实际读取字节的摘要，manifest 生成不再次查询 Skill。完整提示词和 Skill 正文不持久化到 manifest。MCP 工具发现、Memory 与文件动态读取发生在后续执行边界，manifest 不承诺冻结其实际可用性或字节。
+manifest v3 的配置摘要来自准备后的可配置字段，包含模型覆盖、schema 默认值和工作区提示词，排除用户、线程、worker 等运行身份。Skill 条目的来源、版本与哈希来自首次授权解析；预加载内容另保存实际读取字节的摘要，manifest 生成不再次查询 Skill。插件条目记录 ID 与声明摘要，入口正文记录实际读取内容的摘要；插件声明与部署 revision 一起帮助识别运行组成，不提供旧代码自动回放。完整提示词和 Skill 正文不持久化到 manifest。MCP 工具发现、Memory 与文件动态读取发生在后续执行边界，manifest 不承诺冻结其实际可用性或字节。
 
 ## 资源权限
 
@@ -79,10 +79,20 @@ manifest v2 的配置摘要来自准备后的可配置字段，包含模型覆�
 模型前的接管检查、协作消息消费与资源刷新共用一个节点，按接管 → 协作 → 授权的顺序执行；实际模型请求与工具执行仍由内层包装授权。模型返回后保留身份复查 → 审批 → 接管的独立顺序。模型结果与用量保持独立提交点，撤权导致后置检查失败时仍可回读实际消耗；模型请求失败也不丢失已保存的能力警告。`max_execution_steps` 仍是图步数上限，显式值不因节点合并而改变。
 
 - Context 准备阶段将 `"all"` 展开为当前执行用户可用的资源列表，将固定列表与可用资源取交集，空列表保持为空；后续构图消费解析后的列表。字段默认值、界面操作与 API 写入规则见[智能体配置](../agents/agents-config.md)。
-- MCP 选择控制直接加载的服务器；有效 Skill 激活后仍可按需加载其 MCP 依赖。
+- MCP 选择控制普通服务器。专属 MCP 只在所属插件加载成功后向模型开放。
 - Agent 的知识库选择只能缩小用户已经拥有的读取权限。Context 准备阶段只保存归一化后的知识库 ID；知识工具在每次执行时按当前用户权限与会话选择重新解析，撤权后的资源不能继续读取。权限查询失败通过工具错误边界暴露，具体机制见[知识库与检索](./knowledge-base.md#agent-如何看到知识库)。
-- Skill 选择控制 Prompt 和工具激活；共享 Skill 的文件投影按用户授权生成，个人 Skill 位于 UserWorkspace。
+- Skill 选择控制说明目录和预加载，不授予工具能力；共享 Skill 的文件投影按用户授权生成，个人 Skill 位于 UserWorkspace。
 资源快照只解决运行时“能看见哪些资源”。产生文件、知识库、MCP 或外部系统副作用的工具还要在执行处校验具体目标和当前身份。
+
+## 插件激活与恢复
+
+插件由部署代码注册，Agent 的 `plugins` 保存允许使用的 ID 列表，默认空且不支持 `all`。尚未激活时，插件只向模型提供目录和统一 `load_plugin` 工具；普通 Skill 仍使用摘要与文件读取，不产生激活副作用。
+
+`load_plugin` 检查当前选择、入口包以及显式引用的共享 Skill 的读取权限，以及 MCP 的可用性和工具名称冲突。成功时在同一 `Command` 中写入入口正文工具结果和 `activated_plugins`；工具从下一次模型请求开始开放。拥有文件读取权限的用户可以通过沙盒阅读入口包内的说明；读取文件不会激活插件或开放业务工具。同批并发加载结果由平台 reducer 合并去重，不能依赖同批业务工具调用顺序。入口、配套说明、连接或工具名称冲突分别返回对应错误，不新增激活记录；重复成功加载可重新读取说明。仅由插件引入的辅助 Skill 摘要在插件有效激活后披露，独立选择的普通 Skill 保持原有披露方式。
+
+`activated_plugins` 是平台统一的 PostgreSQL checkpoint 状态。恢复时继续使用记录，但有效能力还必须满足本次插件选择和当前资源授权；已有激活不提供永久权限。协作新会话继承原始插件选择，不继承激活记录或派生工具选择。对话压缩可能丢失入口正文，模型可重复加载；不需要额外保存 Skill 激活状态。
+
+每次构图按部署注册顺序创建普通插件对象及平台 `PluginMiddleware`；平台只调用模型与工具包装钩子，业务对象的框架同名方法不会新增图节点或自定义 checkpoint 字段。取消清理图保留平台激活通道，不通过发现外部 MCP 才能完成清理。发布兼容性和离线迁移见[部署插件决定](../develop-guides/decisions/implemented/2026-11-17-agent-plugins.md)。
 
 ## 文件和 Memory
 
@@ -108,11 +118,13 @@ Token 趋势按 Run 创建时间归入上海时区的十四个小时、日或周
 
 ## 用户定时 Agent
 
-用户定时 Agent 由 `scheduled_agent_jobs` 保存 Project、Agent、提示词、审批模式和计划，worker 在 PostgreSQL 行锁下为到期任务创建唯一 occurrence。每次 occurrence 通过统一接收用例创建绑定原 Project 的独立 Thread、首个 Input 和 Turn/Run；触发记录保存输入关联，排队与执行状态分别从 Input、Turn 和 Run 读取。明确的领域错误终结 occurrence，未知瞬时错误在下一轮用确定的幂等键重查已接收输入；单条失败不阻断同批任务。Redis/ARQ 只负责唤醒。
+worker 在 PostgreSQL 事务中领取到期的任务，保存一次触发的指令、原因、计划时间、目标模式和 Thread ID。同一事务推进周期任务的下一次时间，或清空单次任务的下次时间，使其自然结束。一次性计划接受带偏移量的绝对时间，周期计划使用五段 cron 和 IANA 时区。页面手动试跑使用独立触发记录和请求 ID。停机错过多个周期时合并一次；已有未结束的同任务执行时沿用防重叠规则并记录跳过。
 
-任务 API 只返回当前用户拥有且未删除的任务，并在创建、更新和触发时重新校验 Project 归属与 Agent 可见性。停用或任务软删除只阻止未来触发；账号软删除在同一事务删除任务及 occurrence。任务支持 Run now、5 段 cron 和 IANA 时区，数据库保存 UTC 下一次触发时间；错过多个周期只合并一次，已有非终态执行时记录 skipped。
+每次实际投递使用触发 ID 幂等接收一条后台 Input，来源为 `scheduled_agent`。模型读到服务端写明的触发原因、计划时间和已保存指令。既有会话按 FIFO 接收 `follow_up`。恢复时先核对接收回执，已接收的 Input 始终关联原触发。复用专属会话或绑定当前会话时，人工待答、审批和暂停会推迟接收，恢复后按原触发重试。指定的当前会话归档、归属改变或权限失效时，历史保留失败原因。Redis/ARQ 在持久接收后负责派发。
 
-任务详情按每页十条查看全部运行历史，包含失败原因、跳过及排队状态，有对应会话时可跳转。`GET /api/scheduled-tasks/{job_id}/runs` 是产品内部接口，按当前用户归属查询，支持 `limit`（1–100，默认 10）与非负 `offset`，返回 `items/total/limit/offset`；未知、其他用户及已软删除任务均返回 404。排序使用计划触发时间和 ID 倒序；新记录可能使相邻 offset 页移动，刷新从第一页重读，不承诺跨请求快照。历史读取不改变调度或执行状态。实现与验证见 [repository](https://github.com/xerrors/Yuxi/blob/main/backend/yuxi/modules/schedules/repository.py) 和[HTTP 分页回归](https://github.com/xerrors/Yuxi/blob/main/backend/test/integration/api/test_scheduled_agent_history.py)。
+定义和会话绑定由 Agent 域管理。每次新建和首次新建后复用沿用任务自身的执行位置；指定当前会话时，后端从工具调用者解析本人、项目、智能体与活动根会话。页面按用户归属查询，Agent 工具进一步限定当前项目和智能体。
+
+任务详情按每页十条查看全部运行历史，包含失败原因、跳过及排队状态，有对应会话时可跳转。`GET /api/scheduled-tasks/{job_id}/runs` 是产品内部接口，按当前用户归属查询，支持 `limit`（1–100，默认 10）与非负 `offset`，返回 `items/total/limit/offset`；未知、其他用户及已软删除任务均返回 404。排序使用计划触发时间和 ID 倒序；新记录可能使相邻 offset 页移动，刷新从第一页重读，不承诺跨请求快照。历史读取不改变调度或执行状态。实现与验证见 [repository](https://github.com/xerrors/Yuxi/blob/main/backend/yuxi/modules/agents/repositories/scheduled_tasks.py) 和[HTTP 分页回归](https://github.com/xerrors/Yuxi/blob/main/backend/test/integration/api/test_scheduled_agent_history.py)。
 
 ## 恢复和失败
 
@@ -131,6 +143,7 @@ worker 读取 Input 的完整配置快照，为当前 Run 重新准备工作区�
 - [Chatbot graph](https://github.com/xerrors/Yuxi/blob/main/backend/yuxi/modules/agents/runtime/agent_backends/chatbot/graph.py)
 - [会话协作 middleware](https://github.com/xerrors/Yuxi/blob/main/backend/yuxi/modules/agents/runtime/middlewares/cooperation.py)
 - [Memory middleware](https://github.com/xerrors/Yuxi/blob/main/backend/yuxi/modules/agents/runtime/middlewares/memory.py)
+- [checkpoint 状态与面板投影](https://github.com/xerrors/Yuxi/blob/main/backend/yuxi/modules/agents/services/checkpoint_state.py) · [PostgreSQL 投影验证](https://github.com/xerrors/Yuxi/blob/main/backend/test/integration/services/test_agent_state_projection_flow.py)
 - [运行时上下文 unit](https://github.com/xerrors/Yuxi/tree/main/backend/test/unit/agents)
 - [Agent 主链路 E2E](https://github.com/xerrors/Yuxi/tree/main/backend/test/e2e)
 

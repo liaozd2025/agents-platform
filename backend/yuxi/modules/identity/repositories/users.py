@@ -13,6 +13,7 @@ from sqlalchemy.orm import aliased, selectinload
 
 from yuxi.infrastructure.observability.logging import logger
 from yuxi.infrastructure.postgres.manager import pg_manager
+from yuxi.modules.agents.models.scheduled_tasks import ScheduledAgentJob
 from yuxi.modules.identity.models import (
     IDENTITY_CHANGE_LOCK_KEY,
     APIKey,
@@ -23,7 +24,6 @@ from yuxi.modules.identity.models import (
     UserRoleAssignment,
 )
 from yuxi.modules.identity.permissions.authorization import parse_department_ancestor_ids
-from yuxi.modules.schedules.models import ScheduledAgentJob
 from yuxi.shared.datetime import utc_now
 from yuxi.shared.hashing import hash_id
 
@@ -311,6 +311,7 @@ class UserRepository:
         department_ids: list[int] | None = None,
         direct: bool = False,
         keyword: str | None = None,
+        uids: list[str] | None = None,
         role: str | None = None,
         roles: list[str] | None = None,
         user_kind: str = "human",
@@ -327,6 +328,8 @@ class UserRepository:
             owner.user_kind == "human",
             or_(*visibility_clauses) if visibility_clauses else False,
         ]
+        if uids is not None:
+            criteria.append(User.uid.in_(uids))
         if user_kind != "all":
             criteria.append(User.user_kind == user_kind)
         selected_departments = sorted(set(department_ids or []) | ({department_id} if department_id is not None else set()))

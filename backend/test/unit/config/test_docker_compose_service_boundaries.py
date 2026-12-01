@@ -1,10 +1,10 @@
-from copy import deepcopy
 import re
 import shlex
+from copy import deepcopy
 
 import pytest
-from test.unit.config._shared import load_compose, project_root
 
+from test.unit.config._shared import load_compose, project_root
 
 FORBIDDEN_API_WORKER_TARGETS = frozenset({"/app/checkpoints", "/app/models", "/app/saves", "/var/run/docker.sock"})
 REQUIRED_STORAGE_TARGETS = {
@@ -25,7 +25,7 @@ EXPECTED_AGENT_CAPACITY = {
         "LANGGRAPH_POSTGRES_POOL_TIMEOUT_SECONDS": "${API_LANGGRAPH_POSTGRES_POOL_TIMEOUT_SECONDS:-30}",
     },
     "worker": {
-        "ARQ_MAX_JOBS": "${ARQ_MAX_JOBS:-140}",
+        "ARQ_MAX_JOBS": "${ARQ_MAX_JOBS:-${YUXI_WORKER_MAX_JOBS:-140}}",
         "POSTGRES_POOL_SIZE": "${WORKER_POSTGRES_POOL_SIZE:-120}",
         "POSTGRES_MAX_OVERFLOW": "${WORKER_POSTGRES_MAX_OVERFLOW:-40}",
         "LANGGRAPH_POSTGRES_POOL_SIZE": "${WORKER_LANGGRAPH_POSTGRES_POOL_SIZE:-120}",

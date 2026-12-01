@@ -2,13 +2,36 @@
 
 import os
 from contextlib import contextmanager
+from typing import NamedTuple
 
 import psycopg
 from psycopg.rows import dict_row
+from sqlalchemy import select
 
 from yuxi.infrastructure.postgres.connection import postgres_conninfo
+from yuxi.modules.agents.models.sandbox import UserSandbox
 from yuxi.modules.agents.runtime_locks import user_environment_lock_key
 from yuxi.shared.errors import StateConflictError
+
+
+class RegisteredSandbox(NamedTuple):
+    """已登记 VM 的身份和持久状态。"""
+
+    generation: int
+    sandbox_id: str
+    state: str
+
+    @property
+    def identity(self) -> tuple[int, str]:
+        """休眠和恢复沿用同一实例身份。"""
+        return self.generation, self.sandbox_id
+
+
+async def registered_sandbox(db, uid: str) -> RegisteredSandbox | None:
+    """读取已登记 VM，不创建、唤醒或暴露执行凭据。"""
+    query = select(UserSandbox.generation, UserSandbox.sandbox_id, UserSandbox.state).where(UserSandbox.uid == uid)
+    row = (await db.execute(query)).one_or_none()
+    return RegisteredSandbox(*row) if row and row.sandbox_id else None
 
 
 class SandboxRepository:
@@ -39,6 +62,15 @@ class SandboxRepository:
     def environment(self, connection, uid: str):
         """读取该用户唯一环境。"""
         return connection.execute("SELECT * FROM user_sandboxes WHERE uid=%s", (uid,)).fetchone()
+
+    def active_workspace_uids(self, uids: list[str]) -> set[str]:
+        """只查标记用户，仍可能挂载可写目录的环境继续参与统计。"""
+        with self.connect() as connection:
+            rows = connection.execute(
+                "SELECT uid FROM user_sandboxes WHERE uid=ANY(%s) AND (state <> 'paused' OR error IS NOT NULL)",
+                (uids,),
+            )
+            return {row["uid"] for row in rows}
 
     def run_owner(self, run_id: str):
         """只读 Run 的执行归属与清理责任，不取得生命周期行锁。"""
@@ -78,18 +110,23 @@ class SandboxRepository:
     def add_command(self, connection, row: dict) -> None:
         """外部启动前先保存 owner 与代次。"""
         if row["run_id"]:
-            run = connection.execute(
-                "SELECT uid,status,worker_id,lease_expires_at,runtime_cleanup_pending FROM agent_runs WHERE id=%s", (row["run_id"],)
-            ).fetchone()
-            if not run or run["uid"] != row["uid"] or run["status"] != "running" or run["worker_id"] != row["owner"]:
-                raise StateConflictError("Run 已取消或执行 owner 已改变")
-            if run["lease_expires_at"] is None or run["lease_expires_at"] <= connection.execute("SELECT now() AS now").fetchone()["now"]:
-                raise StateConflictError("Run 执行租约已过期")
+            self.require_run_owner(connection, row["uid"], row["run_id"], row["owner"])
         connection.execute(
             "INSERT INTO sandbox_commands(id,uid,generation,run_id,owner,kind,phase,deadline) "
             "VALUES (%(id)s,%(uid)s,%(generation)s,%(run_id)s,%(owner)s,%(kind)s,'starting',%(deadline)s)",
             row,
         )
+
+    def require_run_owner(self, connection, uid: str, run_id: str, worker_id: str) -> None:
+        """在有副作用的来宾操作前校验当前 Run、执行者和租约。"""
+        run = connection.execute(
+            "SELECT uid,status,worker_id,lease_expires_at > now() AS lease_valid FROM agent_runs WHERE id=%s",
+            (run_id,),
+        ).fetchone()
+        if not run or run["uid"] != uid or run["status"] != "running" or run["worker_id"] != worker_id:
+            raise StateConflictError("Run 已取消或执行 owner 已改变", code="lease_lost")
+        if not run["lease_valid"]:
+            raise StateConflictError("Run 执行租约已过期", code="lease_lost")
 
     def command_started(self, command_id: str, pgid: int) -> None:
         """保存真实启动事件的进程组。"""

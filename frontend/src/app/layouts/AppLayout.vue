@@ -2,10 +2,8 @@
 import { ref, onMounted, onUnmounted, computed, provide, watch } from 'vue'
 import { RouterLink, RouterView, useRoute, useRouter } from 'vue-router'
 import {
-  BarChart3,
   ClipboardList,
   LibraryBig,
-  Box,
   HardDrive,
   PanelLeft,
   PanelLeftOpen,
@@ -14,30 +12,34 @@ import {
   Maximize2,
   PictureInPicture2,
   Search,
-  X
+  SquarePen,
+  X,
+  UserRoundCog,
 } from '@lucide/vue'
 
-import { useConfigStore } from '@/modules/settings/model/config.js'
-import { useProjectsStore } from '@/modules/projects'
-const projectsStore = useProjectsStore()
-import { useAgentStore } from '@/modules/agents/model/agent.js'
-import { useChatThreadsStore } from '@/modules/session/model/chatThreads.js'
-import { useChatUIStore } from '@/modules/session/model/chatUI.js'
-import { useKnowledgeBaseStore } from '@/modules/knowledge/model/knowledgeBase.js'
-import { useInfoStore } from '@/modules/settings/model/info.js'
-import { useBackgroundJobsStore } from '@/modules/background-jobs/model/jobs.js'
-import { useUserStore } from '@/modules/identity/model/user.js'
 import {
   resolveAppNavigationPath,
   shouldShowAppSidebar,
   useEmbedContext
 } from '@/shared/composables/useEmbedMode.js'
 import { useOAEmbedBridge } from '@/app/composables/useOAEmbedBridge.js'
+import { healthApi } from '@/apis/system_api'
+import { useConfigStore } from '@/modules/settings/model/config'
+import { useAgentStore } from '@/modules/agents/model/agent'
+import { useChatThreadsStore } from '@/modules/session/model/chatThreads'
+import { useChatUIStore } from '@/modules/session/model/chatUI'
+import { useKnowledgeBaseStore } from '@/modules/knowledge/model/knowledgeBase'
+import { useInfoStore } from '@/modules/settings/model/info'
+import { useProjectsStore } from '@/modules/projects/model/projects'
+import { useBackgroundJobsStore } from '@/modules/background-jobs/model/jobs'
+import { useUserStore } from '@/modules/identity/model/user'
 import { storeToRefs } from 'pinia'
 import SessionNavigation from '@/modules/session/ui/SessionNavigation.vue'
+import AgentNavIcon from './AgentNavIcon.vue'
 import { createSessionRouteCache } from './sessionRouteCache'
 import UserInfoComponent from '@/modules/settings/ui/UserInfoComponent.vue'
 import TaskCenterDrawer from '@/modules/background-jobs/ui/BackgroundJobsDrawer.vue'
+import { SYSTEM_MANAGEMENT_PERMISSIONS } from '@/shared/lib/authNavigation.js'
 import { SETTINGS_ROUTES } from '@/shared/lib/settingsNavigation.js'
 
 const configStore = useConfigStore()
@@ -48,6 +50,8 @@ const knowledgeBaseStore = useKnowledgeBaseStore()
 const infoStore = useInfoStore()
 const jobsStore = useBackgroundJobsStore()
 const userStore = useUserStore()
+const projectsStore = useProjectsStore()
+
 const route = useRoute()
 const router = useRouter()
 const {
@@ -64,7 +68,7 @@ const {
 } = oaEmbedBridge
 provide('oaEmbedBridge', oaEmbedBridge)
 const { activeCount: activeCountRef, isDrawerOpen } = storeToRefs(jobsStore)
-const { currentThreadId } = storeToRefs(chatThreadsStore)
+const currentThreadId = computed(() => route.params.thread_id || null)
 const navigationRef = ref(null)
 const sessionRouteCache = createSessionRouteCache(router)
 const conversationRouteNames = new Set([
@@ -92,17 +96,6 @@ const layoutSidebarCollapsed = computed(() =>
   isEmbedded.value ? embedSidebarCollapsed.value : sidebarCollapsed.value
 )
 const canUseAgents = computed(() => userStore.hasPermission('agent:use'))
-const canAccessExtensions = computed(() =>
-  [
-    'knowledge_base:read',
-    'knowledge_base:manage',
-    'skill:use',
-    'skill:manage',
-    'tool:manage',
-    'mcp:manage'
-  ].some((permission) => userStore.hasPermission(permission))
-)
-
 // Provide settings modal methods to child components
 const openSettingsModal = (tab) => {
   const tabId = tab || (userStore.hasPermission('system_config:manage') ? 'base' : 'account')
@@ -122,7 +115,8 @@ const getRemoteConfig = async () => {
 
 const getRemoteDatabase = async () => {
   try {
-    await knowledgeBaseStore.loadKnowledgeBases()
+    const data = await healthApi.getDiscovery()
+    if (data?.capabilities?.features?.knowledge) await knowledgeBaseStore.loadKnowledgeBases()
   } catch (error) {
     console.warn('加载知识库列表失败:', error)
   }
@@ -136,7 +130,7 @@ const initializeLayout = () => {
 
   layoutInitialization = (async () => {
     // 加载信息配置与知识库数据无依赖，可并行
-    const databaseRequest = userStore.hasPermission('knowledge_base:read')
+    const databaseRequest = (userStore.hasPermission('knowledge_base:read') || userStore.hasPermission('knowledge_base:manage'))
       ? getRemoteDatabase()
       : null
     void infoStore.loadInfoConfig()
@@ -236,29 +230,12 @@ const sidebarBrandName = computed(() => {
 const mainList = computed(() => {
   const items = []
 
-  if (canUseAgents.value) {
-    items.push({
-      name: '新建对话',
-      path: resolveAppNavigationPath(isEmbedded.value, '/agent'),
-      icon: MessageCirclePlus,
-      activeIcon: MessageCirclePlus,
-      action: true,
-      exactActive: true
-    })
-  }
-
-  if (
-    ['agent:use', 'agent:manage', 'model_provider:manage', 'api_key:manage_all'].some((permission) =>
-      userStore.hasPermission(permission)
-    )
-  ) {
-    items.push({
-      name: '智能体',
-      path: resolveAppNavigationPath(isEmbedded.value, '/agent-manage'),
-      icon: Box,
-      activeIcon: Box
-    })
-  }
+  items.push({
+    name: '智能体',
+    path: '/agent-manage',
+    icon: AgentNavIcon,
+    activeIcon: AgentNavIcon
+  })
 
   items.push({
     name: '个人空间',
@@ -267,7 +244,7 @@ const mainList = computed(() => {
     activeIcon: HardDrive
   })
 
-  if (canAccessExtensions.value) {
+  if (userStore.isLoggedIn) {
     items.push({
       name: '知识库 · 技能',
       path: resolveAppNavigationPath(isEmbedded.value, '/extensions'),
@@ -277,14 +254,15 @@ const mainList = computed(() => {
     })
   }
 
-  if (userStore.hasPermission('dashboard:view')) {
+  if (SYSTEM_MANAGEMENT_PERMISSIONS.some(userStore.hasPermission)) {
     items.push({
-      name: '数据总览',
-      path: resolveAppNavigationPath(isEmbedded.value, '/dashboard'),
-      icon: BarChart3,
-      activeIcon: BarChart3
+      name: '系统管理',
+      path: '/system-manage',
+      icon: UserRoundCog,
+      activeIcon: UserRoundCog
     })
   }
+
 
   return items
 })
@@ -318,10 +296,7 @@ const openConversationSearch = () => {
 
 const initAgentNavigation = async () => {
   try {
-    if (!agentStore.isInitialized) {
-      await agentStore.initialize()
-    }
-    await Promise.all([chatThreadsStore.loadThreads(), projectsStore.loadProjects()])
+    await Promise.all([projectsStore.loadProjects(), chatThreadsStore.loadThreads(), agentStore.initialize()])
   } catch (error) {
     console.warn('加载对话导航失败:', error)
   }
@@ -410,39 +385,39 @@ provide('settingsModal', {
         </div>
       </div>
       <div class="nav">
-        <RouterLink
-          v-if="primaryNavItem"
-          :to="primaryNavItem.path"
-          class="nav-item"
-          :class="{ active: isNavItemActive(primaryNavItem) }"
-          :active-class="primaryNavItem.action ? '' : 'active'"
-          @click.stop
-        >
-          <a-tooltip placement="right" :open="layoutSidebarCollapsed ? undefined : false">
-            <template #title>{{ primaryNavItem.name }}</template>
-            <component
-              class="icon"
-              :is="
-                isNavItemActive(primaryNavItem) ? primaryNavItem.activeIcon : primaryNavItem.icon
-              "
-              size="18"
-            />
-          </a-tooltip>
-          <span class="nav-text">{{ primaryNavItem.name }}</span>
-        </RouterLink>
-
-        <button
-          v-if="layoutSidebarCollapsed"
-          type="button"
-          class="nav-item"
-          :class="{ active: navigationRef?.sessionSearchOpen }"
-          aria-label="搜索"
-          @click.stop="openConversationSearch"
-        >
-          <a-tooltip placement="right" title="搜索">
-            <Search class="icon" size="18" />
-          </a-tooltip>
-        </button>
+        <div v-if="primaryNavItem" class="primary-nav-row">
+          <RouterLink
+            :to="primaryNavItem.path"
+            class="nav-item"
+            :class="{ active: isNavItemActive(primaryNavItem) }"
+            :aria-label="primaryNavItem.name"
+            :active-class="primaryNavItem.action ? '' : 'active'"
+            @click.stop
+          >
+            <a-tooltip placement="right" :open="sidebarCollapsed ? undefined : false">
+              <template #title>{{ primaryNavItem.name }}</template>
+              <component
+                class="icon"
+                :is="
+                  isNavItemActive(primaryNavItem) ? primaryNavItem.activeIcon : primaryNavItem.icon
+                "
+                size="18"
+                aria-hidden="true"
+              />
+            </a-tooltip>
+            <span class="nav-text">{{ primaryNavItem.name }}</span>
+          </RouterLink>
+          <RouterLink
+            v-if="!sidebarCollapsed"
+            :to="{ name: 'AgentComp' }"
+            class="primary-new-chat"
+            active-class=""
+            aria-label="新建对话"
+            title="新建对话"
+          >
+            <SquarePen :size="16" aria-hidden="true" />
+          </RouterLink>
+        </div>
 
         <RouterLink
           v-for="(item, index) in secondaryNavItems"
@@ -451,6 +426,7 @@ provide('settingsModal', {
           v-show="!item.hidden"
           class="nav-item"
           :class="{ active: isNavItemActive(item) }"
+          :aria-label="item.name"
           :active-class="item.action ? '' : 'active'"
           @click.stop
         >
@@ -460,6 +436,7 @@ provide('settingsModal', {
               class="icon"
               :is="isNavItemActive(item) ? item.activeIcon : item.icon"
               size="18"
+              aria-hidden="true"
             />
           </a-tooltip>
           <span class="nav-text">{{ item.name }}</span>
@@ -506,6 +483,7 @@ provide('settingsModal', {
       <span>{{ embedStatusMessage }}</span>
     </div>
     <main v-else id="app-router-view">
+      <SessionNavigation v-if="sidebarCollapsed" panel :active="isConversationRoute" />
       <router-view v-slot="{ Component, route }">
         <keep-alive>
           <component
@@ -575,6 +553,7 @@ provide('settingsModal', {
 @sidebar-collapsed-brand-icon-padding-x: (
   (@sidebar-collapsed-content-width - @sidebar-icon-size) / 2
 );
+@sidebar-footer-fade-height: 40px;
 
 .app-layout {
   display: flex;
@@ -721,6 +700,12 @@ main#app-router-view {
   .fill {
     flex: 1 1 0;
     min-height: 0;
+
+    :deep(.session-list) {
+      // 末行和键盘焦点滚入渐隐区域上方，避免始终被用户栏遮住。
+      padding-bottom: @sidebar-footer-fade-height;
+      scroll-padding-bottom: @sidebar-footer-fade-height;
+    }
   }
 
   .foo {
@@ -729,6 +714,17 @@ main#app-router-view {
     flex: 0 0 auto;
     background: var(--main-5);
     padding: 0 @sidebar-padding-x @sidebar-padding-y;
+
+    &::before {
+      content: '';
+      position: absolute;
+      right: 0;
+      bottom: 100%;
+      left: 0;
+      height: @sidebar-footer-fade-height;
+      background: linear-gradient(to bottom, transparent, var(--bg-sider));
+      pointer-events: none;
+    }
   }
 
   .sidebar-brand {
@@ -928,8 +924,8 @@ main#app-router-view {
       }
     }
     &.user-info {
-      margin-bottom: 8px;
-      padding: 0 3px;
+      height: 40px;
+      padding: 0;
       overflow: hidden;
 
       :deep(.user-info-component) {
@@ -1045,6 +1041,10 @@ main#app-router-view {
 
     .foo {
       padding: 0 0 @sidebar-padding-y;
+
+      &::before {
+        display: none;
+      }
     }
 
     .nav-item {
