@@ -878,6 +878,11 @@ class AgentRunRepository:
         )
         return list(result.scalars().all())
 
+    async def get_open_attempt_number(self, run_id: str, worker_id: str) -> int | None:
+        """读取当前 worker 在此 Run 上尚未结束的执行序号。"""
+        attempt = await self._get_open_attempt(run_id, worker_id=worker_id)
+        return attempt.attempt_no if attempt is not None else None
+
     async def _get_open_attempt(self, run_id: str, *, worker_id: str | None = None) -> AgentRunAttempt | None:
         """读取该 Run 仍开放（未终结）的 attempt；指定 worker 时限定为当前 owner。"""
         conditions = [AgentRunAttempt.run_id == run_id, AgentRunAttempt.finished_at.is_(None)]
